@@ -29,44 +29,42 @@ window.SampleRequests=(()=>{
   const dateFieldIndices=new Set(['MO Created','MO Updated','Tgl MO Completed']
     .map(label=>fields.findIndex(field=>field.label===label)));
   const headerAliases={
+    'Style':['STYLE','Style No.','Style Number','Item No./Style Number'],
+    'Article':['ART#','Article #','Article Number','Article No.'],
+    'Size':['SIZE'],
+    'Status Sample':['Sample Status'],
+    'Qty MO':['QTY','Quantity','Order Qty.','Order Qty'],
+    'PIC':['MD/PIC','MD','CFT/PIC'],
+    'Tarikan':['Tarikan MO'],
+    'Description':['ARTWORK DESCRIPTION','Artwork Details'],
+    'Color':['COLORWAY','Colorway','Colourway'],
     'MO Created':['MO Created Date','Date MO Created','Created Date','Date Created','MO Created At'],
     'MO Updated':['MO Updated Date','Date MO Updated','Updated Date','Date Updated','MO Updated At'],
     'Tgl MO Completed':['Tgl. MO Completed','Tanggal MO Completed','Tanggal MO Selesai','Date MO Completed','MO Completed Date','MO Completion Date','Completed Date'],
     'Product Category':['Product Ctg','Product Cat','Category'],
     'Doc Status':['Document Status','Doc. Status','Document Status Code','Doc Status Code']
   };
-  const pageSourceKey='sampleRequestsPageWorkbook';
-  let pageSource=null;
-  let pageSourceLoaded=false;
-  let pageSourcePromise=null;
   let renderSequence=0;
+  let pendingSourceRow=null;
+  let openImportAfterRender=false;
   const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char]));
   const normalizeHeader=value=>String(value??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
 
-  function loadPageSource(){
-    if(pageSourceLoaded)return Promise.resolve(pageSource);
-    if(!pageSourcePromise){
-      pageSourcePromise=AOIDB.get('settings',pageSourceKey).then(record=>{
-        pageSource=record?.value||null;
-        pageSourceLoaded=true;
-        return pageSource;
-      });
-    }
-    return pageSourcePromise;
+  function pageHeading(source){
+    const canEdit=AppState.canEdit();
+    return `<div class="page-heading sample-request-heading"><div><p class="eyebrow">SAMPLE WORKFLOW</p><h1>Sample Request Management</h1><p class="page-subtitle">Import, review, and edit sample request source data. Sample Room Monitoring reads from the same selected source.</p></div>${canEdit?`<div class="sample-request-import-actions"><input id="sample-request-file-input" type="file" accept=".xlsx,.xls,.csv" hidden><button id="sample-request-import" class="primary-btn" type="button">⇧ Import file</button>${source?.kind==='page'?'<button id="sample-request-use-active" class="select" type="button">Use active workbook</button>':''}</div>`:''}</div><p id="sample-request-import-status" class="sample-request-import-status" role="status" hidden></p>`;
   }
 
-  function pageHeading(){
-    return `<div class="page-heading sample-request-heading"><div><p class="eyebrow">SAMPLE WORKFLOW</p><h1>Sample Request Management</h1><p class="page-subtitle">Import a workbook for this page only, without changing your active workbook or library.</p></div><div class="sample-request-import-actions"><input id="sample-request-file-input" type="file" accept=".xlsx,.xls,.csv" hidden><button id="sample-request-import" class="primary-btn" type="button">⇧ Import file</button>${pageSource?'<button id="sample-request-use-active" class="select" type="button">Use active workbook</button>':''}</div></div><p id="sample-request-import-status" class="sample-request-import-status" role="status" hidden></p>`;
-  }
-
-  function bindPageImport(app){
+  function bindPageImport(app,source){
     const input=app.querySelector('#sample-request-file-input');
     const button=app.querySelector('#sample-request-import');
+    if(!button)return;
     const status=app.querySelector('#sample-request-import-status');
     button.onclick=()=>input.click();
     input.onchange=async()=>{
       const file=input.files?.[0];
       if(!file)return;
+      try{AppState.requireEditor()}catch(error){App.toast(error.message,'error');return}
       button.disabled=true;
       button.textContent='Importing…';
       status.hidden=false;
@@ -75,15 +73,8 @@ window.SampleRequests=(()=>{
       try{
         const workbook=await ImportWizard.parseFile(await file.arrayBuffer(),file.name);
         if(!workbook.sheets?.length)throw new Error('The workbook contains no readable worksheets.');
-        pageSource={fileName:file.name,importedAt:new Date().toISOString(),workbook};
-        pageSourceLoaded=true;
-        pageSourcePromise=Promise.resolve(pageSource);
-        try{
-          await AOIDB.put('settings',{key:pageSourceKey,value:pageSource});
-        }catch(error){
-          App.toast(`The workbook is available for this session, but could not be saved: ${error.message}`,'error');
-        }
-        App.toast(`${file.name} imported for Sample Request Management only.`);
+        await SampleData.importPageWorkbook(file.name,workbook);
+        App.toast(`${file.name} imported for Sample Request Management.`);
         render();
       }catch(error){
         status.classList.add('is-error');
@@ -97,12 +88,10 @@ window.SampleRequests=(()=>{
     };
     const useActive=app.querySelector('#sample-request-use-active');
     if(useActive)useActive.onclick=async()=>{
+      try{AppState.requireEditor()}catch(error){App.toast(error.message,'error');return}
       useActive.disabled=true;
       try{
-        await AOIDB.delete('settings',pageSourceKey);
-        pageSource=null;
-        pageSourceLoaded=true;
-        pageSourcePromise=Promise.resolve(null);
+        await SampleData.clearPageWorkbook();
         render();
       }catch(error){
         useActive.disabled=false;
@@ -113,13 +102,15 @@ window.SampleRequests=(()=>{
 
   function openPageSourceRow(entry,displayColumns){
     const drawer=document.getElementById('drawer');
-    const editButton=AppState.currentUser?.role==='admin'?'<button id="sample-request-row-edit" class="select" type="button">Edit row</button>':'';
-    drawer.innerHTML=`<div class="drawer-head"><div><div class="font-semibold">${esc(entry.sheet.name)}</div><div class="text-xs text-slate-500">Page-only import · source row ${entry.row.sourceRow}</div></div><div class="drawer-head-actions">${editButton}<button id="drawerClose" class="icon-btn" aria-label="Close row details">×</button></div></div><div class="drawer-body">${displayColumns.map(({header,displayValue})=>`<div class="field-grid"><div class="field-label">${esc(header||'—')}</div><div class="field-value">${esc(displayValue)}</div></div>`).join('')}</div>`;
+    const canEdit=entry.source.editable&&AppState.canEdit();
+    const editButton=canEdit?'<button id="sample-request-row-edit" class="select" type="button">Edit row</button>':'';
+    drawer.innerHTML=`<div class="drawer-head"><div><div class="font-semibold">${esc(entry.sheet.name)}</div><div class="text-xs text-slate-500">${esc(entry.source.fileName)} · v${esc(entry.source.versionNo)} · source row ${entry.row.sourceRow}</div></div><div class="drawer-head-actions">${editButton}<button id="drawerClose" class="icon-btn" aria-label="Close row details">×</button></div></div><div class="drawer-body">${displayColumns.map(({header,displayValue})=>`<div class="field-grid"><div class="field-label">${esc(header||'—')}</div><div class="field-value">${esc(displayValue)}</div></div>`).join('')}<div class="create-row-actions"><button id="sample-request-view-monitoring" class="select" type="button">View in Sample Room Monitoring</button></div></div>`;
     drawer.classList.add('open');
     drawer.setAttribute('aria-hidden','false');
     document.getElementById('drawerBackdrop').classList.add('open');
     document.getElementById('drawerClose').onclick=Drawer.close;
     drawer.querySelector('#sample-request-row-edit')?.addEventListener('click',()=>openPageSourceRowEditor(entry,displayColumns));
+    drawer.querySelector('#sample-request-view-monitoring').onclick=()=>SampleRoomMonitoring.openFromRequest(entry.source.id,entry.sheetIndex,entry.row.index);
   }
 
   function openPageSourceRowEditor(entry,displayColumns){
@@ -131,7 +122,7 @@ window.SampleRequests=(()=>{
       const type=dateFieldIndices.has(index)?'date':'text';
       return `<label class="edit-row-field"><span>${esc(header||'—')}</span><input class="filter-input" type="${type}" data-page-source-column="${sourceIndex}" value="${esc(value)}"></label>`;
     }).join('');
-    drawer.innerHTML=`<div class="drawer-head"><div><div class="font-semibold">Edit row · ${esc(entry.sheet.name)}</div><div class="text-xs text-slate-500">Changes are saved to this page-only import.</div></div><button id="drawerClose" class="icon-btn" aria-label="Close row editor">×</button></div><div class="drawer-body"><form id="sample-request-row-form"><div class="edit-row-form">${fields}</div><div class="create-row-actions"><button id="sample-request-row-cancel" class="select" type="button">Cancel</button><button id="sample-request-row-save" class="primary-btn" type="submit">Save changes</button></div></form></div>`;
+    drawer.innerHTML=`<div class="drawer-head"><div><div class="font-semibold">Edit row · ${esc(entry.sheet.name)}</div><div class="text-xs text-slate-500">Changes are saved to ${esc(entry.source.fileName)}.</div></div><button id="drawerClose" class="icon-btn" aria-label="Close row editor">×</button></div><div class="drawer-body"><form id="sample-request-row-form"><div class="edit-row-form">${fields}</div><div class="create-row-actions"><button id="sample-request-row-cancel" class="select" type="button">Cancel</button><button id="sample-request-row-save" class="primary-btn" type="submit">Save changes</button></div></form></div>`;
     drawer.classList.add('open');
     drawer.setAttribute('aria-hidden','false');
     document.getElementById('drawerBackdrop').classList.add('open');
@@ -154,30 +145,23 @@ window.SampleRequests=(()=>{
   }
 
   async function savePageSourceRow(entry,form,initialValues){
-    const row=entry.sheet.matrix?.[entry.row.index];
-    if(!Array.isArray(row)){
-      App.toast('Could not save this page-only row because its source row is unavailable.','error');
-      return;
-    }
+    AppState.requireEditor();
     const changes=[...form.querySelectorAll('[data-page-source-column]')]
       .map(input=>({column:Number(input.dataset.pageSourceColumn),value:input.value}))
       .filter(change=>change.value!==initialValues.get(String(change.column)));
     if(!changes.length)return;
-    const previous=changes.map(change=>row[change.column]);
     const button=form.querySelector('#sample-request-row-save');
     button.disabled=true;
     button.textContent='Saving…';
     try{
-      changes.forEach(change=>{row[change.column]=change.value});
-      await AOIDB.put('settings',{key:pageSourceKey,value:pageSource});
-      App.toast(`Saved ${changes.length} field${changes.length===1?'':'s'} to the page-only workbook.`);
+      await SampleData.updateSourceRow(entry.source.id,entry.sheetIndex,entry.row.index,Object.fromEntries(changes.map(change=>[change.column,change.value])));
+      App.toast(`Saved ${changes.length} field${changes.length===1?'':'s'} to ${entry.source.fileName}.`);
       Drawer.close();
       render();
     }catch(error){
-      changes.forEach((change,index)=>{row[change.column]=previous[index]});
       button.disabled=false;
       button.textContent='Save changes';
-      App.toast(`Could not save the page-only row: ${error.message}`,'error');
+      App.toast(`Could not save the source row: ${error.message}`,'error');
     }
   }
 
@@ -226,23 +210,25 @@ window.SampleRequests=(()=>{
     return documents;
   }
 
-  function render(){
+  async function render(){
     const app=document.getElementById('app');
     const sequence=++renderSequence;
-    const workbook=pageSource?.workbook||AppState.data;
-    const sheets=workbook.sheets||[];
-    if(!pageSourceLoaded){
-      loadPageSource().then(()=>{
-        if(sequence===renderSequence&&document.querySelector('.nav-item.active[data-route="sample-requests"]'))render();
-      }).catch(error=>{
-        pageSourceLoaded=true;
-        pageSourcePromise=null;
-        App.toast(`Could not load the page-specific workbook: ${error.message}`,'error');
-      });
+    let source;
+    try{source=await SampleData.getRequestSource()}
+    catch(error){
+      app.innerHTML=`<section class="card empty-export" role="alert"><strong>Could not load Sample Request Management data</strong><span>${esc(error.message)}</span></section>`;
+      return;
     }
+    if(sequence!==renderSequence)return;
+    const workbook=source?.workbook||{sheets:[]};
+    const sheets=workbook.sheets||[];
     if(!sheets.length){
-      app.innerHTML=`${pageHeading()}<section class="card empty-export"><strong>${pageSource?'The page-only workbook has no worksheets':'No workbook loaded'}</strong><span>Import an Excel or CSV file here to use it only in Sample Request Management.</span></section>`;
-      bindPageImport(app);
+      app.innerHTML=`${pageHeading(source)}<section class="card empty-export"><strong>${source?'The selected source has no worksheets':'No Sample Request Management source selected'}</strong><span>Import an Excel or CSV file here to use it in Sample Request Management and Sample Room Monitoring.</span></section>`;
+      bindPageImport(app,source);
+      if(openImportAfterRender){
+        openImportAfterRender=false;
+        app.querySelector('#sample-request-file-input')?.click();
+      }
       return;
     }
 
@@ -257,7 +243,7 @@ window.SampleRequests=(()=>{
       for(const row of AppState.rowsFor(sheet)){
         const hasValues=columns.some((column,index)=>index>0&&column>=0&&String(row.values[column]??'').trim()!=='');
         if(hasValues){
-          const entry={sheet,sheetIndex,row,columns};
+          const entry={sheet,sheetIndex,row,columns,source};
           const documentColumn=columns[documentNoFieldIndex];
           const documentValue=documentColumn<0?'':String(AppState.displayCell(sheet,row.index,documentColumn)??'').trim();
           const styleColumn=sourceColumn(sheet,'Style Number')>=0
@@ -278,20 +264,24 @@ window.SampleRequests=(()=>{
         .sort((a,b)=>a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'}))
     }));
 
-    app.innerHTML=`${pageHeading()}
-      ${matchedFieldCount?`<section class="card sample-request-table-panel" aria-label="Sample request records"><div class="sample-request-table-summary"><strong id="sample-request-count" aria-live="polite">${rows.length} matching ${rows.length===1?'record':'records'}</strong><span>Source: ${esc(AppState.data.fileName||AppState.activeFile?.name||'Active workbook')}</span></div>
+    app.innerHTML=`${pageHeading(source)}
+      ${matchedFieldCount?`<section class="card sample-request-table-panel" aria-label="Sample request records"><div class="sample-request-table-summary"><strong id="sample-request-count" aria-live="polite">${rows.length} matching ${rows.length===1?'record':'records'}</strong><span>Source: ${esc(source?.fileName||'No selected source')}</span></div>
         <div class="sample-request-filters" aria-label="Filter and search sample requests">${filterOptions.map(filter=>`<label class="sample-request-filter-field" for="sample-request-filter-${filter.key}"><span>${esc(filter.label)}</span><select id="sample-request-filter-${filter.key}" class="select sample-request-filter" data-filter-key="${filter.key}" ${filter.values.length?'':'disabled'}><option value="">${esc(filter.allLabel)}</option>${filter.values.map(value=>`<option value="${esc(value)}">${esc(value)}</option>`).join('')}</select></label>`).join('')}<label class="sample-request-filter-field sample-request-search-field" for="sample-request-search"><span>Search all details</span><input id="sample-request-search" class="filter-input" type="search" placeholder="Search table details" aria-label="Search all details in the sample request table" autocomplete="off"></label></div>
-        <div class="grid-scroll sample-request-table-scroll"><table class="data-table sample-requests-table"><thead><tr>${fields.map(field=>`<th scope="col">${esc(field.label)}</th>`).join('')}</tr></thead><tbody>${rows.length?`${rows.map((entry,rowNumber)=>`<tr class="sample-request-record" data-request-sheet="${entry.sheetIndex}" data-request-row="${entry.row.index}" ${filterOptions.map(filter=>`data-filter-${filter.key}="${esc(filterValue(entry,filter.header))}"`).join(' ')} tabindex="0" aria-label="View all data from ${esc(entry.sheet.name)}, source row ${entry.row.sourceRow}">${fields.map((field,index)=>{
+        <div class="grid-scroll sample-request-table-scroll"><table class="data-table sample-requests-table"><thead><tr>${fields.map(field=>`<th scope="col">${esc(field.label)}</th>`).join('')}</tr></thead><tbody>${rows.length?`${rows.map((entry,rowNumber)=>`<tr class="sample-request-record" data-request-source="${esc(entry.source.id)}" data-request-sheet="${entry.sheetIndex}" data-request-row="${entry.row.index}" ${filterOptions.map(filter=>`data-filter-${filter.key}="${esc(filterValue(entry,filter.header))}"`).join(' ')} tabindex="0" aria-label="View all data from ${esc(entry.sheet.name)}, source row ${entry.row.sourceRow}">${fields.map((field,index)=>{
           const value=fieldValue(entry,index,rowNumber);
           const source=index===0?` title="${esc(`${entry.sheet.name} · source row ${entry.row.sourceRow}`)}"`:'';
           return `<td${source}>${esc(value)}</td>`;
         }).join('')}</tr>`).join('')}<tr class="sample-request-filter-empty" hidden><td class="sample-request-no-matches" colspan="${fields.length}">No records match the selected filters.</td></tr>`:`<tr><td class="sample-request-no-matches" colspan="${fields.length}">No populated rows match the available sample request columns.</td></tr>`}</tbody></table></div></section>`:
         `<section class="card empty-export sample-request-empty" aria-label="No matching imported columns"><strong>No matching sample request columns</strong><span>This workbook does not contain columns that match the sample request table. Import a workbook with sample request fields to populate it.</span></section>`}`;
 
-    const sourceLabel=pageSource?`Page-only import: ${pageSource.fileName}`:AppState.data.fileName||AppState.activeFile?.name||'Active workbook';
+    const sourceLabel=source?`${source.fileName} · v${source.versionNo}${source.unsaved?' · Unsaved data':''}`:'No selected source';
     const sourceSummary=app.querySelector('.sample-request-table-summary span');
     if(sourceSummary)sourceSummary.textContent=`Source: ${sourceLabel}`;
-    bindPageImport(app);
+    bindPageImport(app,source);
+    if(openImportAfterRender){
+      openImportAfterRender=false;
+      app.querySelector('#sample-request-file-input')?.click();
+    }
 
     const filterSelects=[...app.querySelectorAll('.sample-request-filter')];
     const searchInput=app.querySelector('#sample-request-search');
@@ -322,9 +312,7 @@ window.SampleRequests=(()=>{
         sourceIndex:entry.columns[index],
         displayValue:fieldValue(entry,index,rowNumber)
       }));
-      const openDetails=()=>pageSource
-        ?openPageSourceRow(entry,displayColumns)
-        :Drawer.open(entry.sheetIndex,entry.row.index,displayColumns);
+      const openDetails=()=>openPageSourceRow(entry,displayColumns);
       row.onclick=openDetails;
       row.onkeydown=event=>{
         if(event.key!=='Enter'&&event.key!==' ')return;
@@ -332,7 +320,45 @@ window.SampleRequests=(()=>{
         openDetails();
       };
     });
+    if(pendingSourceRow){
+      const target=rows.find(entry=>entry.source.id===pendingSourceRow.sourceId&&entry.sheetIndex===pendingSourceRow.sheetIndex&&entry.row.index===pendingSourceRow.rowIndex);
+      pendingSourceRow=null;
+      if(target){
+        const row=[...app.querySelectorAll('.sample-request-record')].find(item=>
+          item.dataset.requestSource===target.source.id
+          &&Number(item.dataset.requestSheet)===target.sheetIndex
+          &&Number(item.dataset.requestRow)===target.row.index
+        );
+        if(row){
+          row.classList.add('sample-request-source-highlight');
+          row.scrollIntoView({block:'center',behavior:'smooth'});
+          row.focus({preventScroll:true});
+        }
+      }else App.toast('The requested source row is not present in the selected workbook.','error');
+    }
   }
 
-  return {render};
+  async function openRecord(sourceId,sheetIndex,rowIndex){
+    try{
+      await SampleData.selectSource(sourceId);
+      pendingSourceRow={sourceId,sheetIndex,rowIndex};
+      Drawer.close();
+      App.navigate('sample-requests');
+    }catch(error){App.toast(`Could not open the Sample Request Management row: ${error.message}`,'error')}
+  }
+
+  function openImportWizard(){
+    if(!AppState.canEdit()){
+      App.toast('Editor permissions are required to import sample request data.','error');
+      return;
+    }
+    openImportAfterRender=true;
+    App.navigate('sample-requests');
+  }
+
+  window.addEventListener('srm:data-changed',()=>{
+    if(document.querySelector('.nav-item.active[data-route="sample-requests"]'))render();
+  });
+
+  return {render,openRecord,openImportWizard};
 })();

@@ -7,9 +7,10 @@ window.ExportView=(()=>{
       document.getElementById('emptyExportImport').onclick=()=>App.navigate('import');
       return;
     }
-    app.innerHTML=`<div class="page-heading"><div><p class="eyebrow">WORKBOOK DATA</p><h1>Export</h1><p class="page-subtitle">Export the complete imported workbook or an individual worksheet.</p></div></div>
+    const canExportWorkbook=AppState.currentUser?.role==='admin';
+    app.innerHTML=`<div class="page-heading"><div><p class="eyebrow">WORKBOOK DATA</p><h1>Export</h1><p class="page-subtitle">${canExportWorkbook?'Export the complete imported workbook or an individual worksheet.':'Download individual worksheets as CSV.'}</p></div></div>
     <div class="kpi-grid import-summary-grid mb-4"><div class="kpi card"><div class="kpi-value">${data.summary.sheets}</div><div class="kpi-label">Worksheets</div></div><div class="kpi card"><div class="kpi-value">${data.summary.rows}</div><div class="kpi-label">Data rows</div></div><div class="kpi card"><div class="kpi-value">${data.summary.columns}</div><div class="kpi-label">Columns</div></div></div>
-    <section class="card export-panel"><div><h2>Complete workbook</h2><p>Includes every imported worksheet, row, column, cell value, and merged range.</p><button id="xlsxExport" class="primary-btn">Download full workbook (.xlsx)</button></div><div class="export-divider"></div><div><h2>Single worksheet</h2><p>Download one worksheet as CSV without changing the saved workbook.</p><div class="flex gap-2"><select id="csvSheet" class="select" aria-label="Worksheet to export">${data.sheets.map((sheet,index)=>`<option value="${index}">${esc(sheet.name)}</option>`).join('')}</select><button id="csvExport" class="select">Download CSV</button></div></div></section>`;
+    <section class="card export-panel">${canExportWorkbook?'<div><h2>Complete workbook</h2><p>Includes every imported worksheet, row, column, cell value, and merged range.</p><button id="xlsxExport" class="primary-btn">Download full workbook (.xlsx)</button></div><div class="export-divider"></div>':''}<div><h2>Single worksheet</h2><p>Download one worksheet as CSV without changing the saved workbook.</p><div class="flex gap-2"><select id="csvSheet" class="select" aria-label="Worksheet to export">${data.sheets.map((sheet,index)=>`<option value="${index}">${esc(sheet.name)}</option>`).join('')}</select><button id="csvExport" class="select">Download CSV</button></div></div></section>`;
     const xlsxButton=document.getElementById('xlsxExport');
     if(xlsxButton)xlsxButton.onclick=downloadWorkbook;
     document.getElementById('csvExport').onclick=downloadCsv;
@@ -51,6 +52,7 @@ window.ExportView=(()=>{
     downloadWorkbookData(AppState.data,`${name}.xlsx`);
   }
   function downloadCsvData(data,fileName='aoi-workbook-export.csv',sheetIndex){
+    if(!AppState.currentUser){App.toast('Sign in before exporting workbook data.','error');return}
     if(!data.sheets.length){App.toast('This workbook has no worksheets to export.','error');return}
     const indices=Number.isInteger(sheetIndex)?[sheetIndex]:data.sheets.map((_,index)=>index);
     indices.forEach((index,downloadIndex)=>{

@@ -43,7 +43,7 @@
         <p class="login-card-eyebrow">AOI MATERIALS</p>
         <h2>Welcome back</h2>
         <p class="login-intro">Enter your account details to continue.</p>
-        <label class="login-label" for="loginUsername">Username</label>
+        <label class="login-label" for="loginUsername">Username or email</label>
         <input id="loginUsername" name="username" class="login-input" type="text" autocomplete="username" required>
         <label class="login-label" for="loginPassword">Password</label>
         <div class="password-field">
@@ -55,12 +55,31 @@
         </div>
         <p id="loginError" class="login-error" role="alert" hidden>Username or password is incorrect.</p>
         <button class="primary-btn login-submit" type="submit">Sign in <span>→</span></button>
-        <div class="demo-credentials">
-          <strong><span class="demo-credentials-dot" aria-hidden="true"></span>Demo access</strong>
-          <div><span>Username</span><code>admin</code></div>
-          <div><span>Password</span><code>AOI2026!</code></div>
-          <small>Admin access is for this presentation mockup only. No credentials are sent to a server.</small>
-        </div>
+        <aside id="mockCredentials" class="demo-credentials" aria-label="Mock data demo credentials">
+          <div class="mock-credentials-heading"><strong><span class="demo-credentials-dot" aria-hidden="true"></span>Mock data credentials</strong><button id="dismissCredentials" class="icon-btn" type="button" aria-label="Dismiss mock credentials">×</button></div>
+          <div><span>Admin</span><code>admin / Demo@1234</code></div>
+          <small>Front-end mock only, NOT real security. Do not use real accounts or passwords.</small>
+        </aside>
+      </form>
+    </section>
+  </main>
+  <main id="mustChangeView" class="login-view password-change-view" hidden>
+    <section class="login-brand-panel" aria-label="AOI Materials workspace">
+      <img class="login-logo" src="assets/aoi-logo-mark.png" alt="AOI Apparel One Indonesia">
+      <div class="login-brand-copy"><p class="eyebrow">ACCOUNT SECURITY</p><h1>Set a new password.</h1><p>This mock workspace requires a new password before you can continue.</p></div>
+    </section>
+    <section class="login-form-panel">
+      <form id="mustChangeForm" class="login-card">
+        <p class="login-card-eyebrow">FIRST SIGN-IN</p><h2>Set new password</h2>
+        <p id="mustChangeUser" class="login-intro"></p>
+        <label class="login-label" for="newPassword">New password</label>
+        <input id="newPassword" class="login-input" type="password" autocomplete="new-password" required>
+        <div id="newPasswordRules" class="password-rules" aria-live="polite"></div>
+        <label class="login-label" for="confirmNewPassword">Confirm password</label>
+        <input id="confirmNewPassword" class="login-input" type="password" autocomplete="new-password" required>
+        <p id="mustChangeError" class="login-error" role="alert" hidden></p>
+        <button id="saveNewPassword" class="primary-btn login-submit" type="submit" disabled>Save password</button>
+        <small class="mock-security-note">Front-end mock only, NOT real security. Passwords are hashed locally in this browser.</small>
       </form>
     </section>
   </main>
@@ -84,14 +103,18 @@
         <div class="nav-divider" role="separator" aria-orientation="horizontal"></div>
         <button data-route="files" class="nav-item" aria-label="Files" data-tooltip="Files"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label sidebar-label">Files</span></button>
         <button data-route="export" class="nav-item" aria-label="Export" data-tooltip="Export"><span class="nav-icon" aria-hidden="true">⇩</span><span class="nav-label sidebar-label">Export</span></button>
-        <div class="nav-divider" role="separator" aria-orientation="horizontal"></div>
         <button data-route="quality" class="nav-item" aria-label="Data Quality" data-tooltip="Data Quality"><span class="nav-icon" aria-hidden="true">✓</span><span class="nav-label sidebar-label">Data Quality</span></button>
+        <div class="nav-divider" role="separator" aria-orientation="horizontal"></div>
         <button data-route="activity" class="nav-item" aria-label="Recent Activity" data-tooltip="Recent Activity"><span class="nav-icon" aria-hidden="true">◷</span><span class="nav-label sidebar-label">Recent Activity</span></button>
+        <button id="usersNav" data-route="users" class="nav-item" aria-label="Users" data-tooltip="Users" hidden><span class="nav-icon" aria-hidden="true">♙</span><span class="nav-label sidebar-label">Users</span></button>
       </nav>
       <div class="sidebar-footer">
         <button id="settingsButton" class="sidebar-action" aria-label="Settings" data-tooltip="Settings"><span class="action-icon" aria-hidden="true">⚙</span><span class="sidebar-label">Settings</span></button>
         <button id="signOut" class="sidebar-action signout-action" aria-label="Log out" data-tooltip="Log out"><span class="action-icon" aria-hidden="true">↪</span><span class="sidebar-label">Log out</span></button>
-        <div class="demo-badge" aria-label="Signed in as Admin"><span></span><span class="sidebar-label">Admin user</span></div>
+        <div class="profile-menu-wrap">
+          <button id="profileButton" class="demo-badge profile-button" type="button" aria-label="Open account menu" aria-expanded="false" aria-controls="profileMenu"><span class="profile-avatar" aria-hidden="true">?</span><span class="sidebar-label"><strong id="profileName">Signed out</strong><small id="profileRole"></small></span></button>
+          <div id="profileMenu" class="profile-menu" role="menu" hidden><button id="openMyProfile" type="button" role="menuitem">My profile</button><button id="menuSignOut" type="button" role="menuitem">Log out</button></div>
+        </div>
       </div>
     </aside>
     <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
@@ -156,13 +179,16 @@
   <script src="js/db.js"></script>
   <script src="js/state.js"></script>
   <script src="js/sidebar.js"></script>
+  <script src="js/users.js"></script>
   <script src="js/workbook-parser.js"></script>
+  <script src="js/sample-data.js"></script>
   <script src="js/validate.js"></script>
   <script src="js/import.js"></script>
   <script src="js/drawer.js"></script>
   <script src="js/dashboard.js"></script>
   <script src="js/sheet-table.js"></script>
   <script src="js/sample-requests.js"></script>
+  <script src="js/sample-room-monitoring.js"></script>
   <script src="js/export.js"></script>
   <script src="js/files.js"></script>
   <script src="js/app.js"></script>

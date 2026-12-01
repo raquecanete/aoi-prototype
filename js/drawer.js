@@ -13,6 +13,7 @@ window.Drawer=(()=>{
   const dateHeaders=new Set(['opd','buy-ready date','buy ready date','emc approval date','emc approval']);
   const genderOptions=['Men','Women'];
   const staffDefaults=['John','Ken','Renzie','James'];
+  const cftOptions=['Ulfa','Egip','Febri','Maya','Erna','Annalyn','Handoko','Salim','Anik','Tuty','Andi','Rizky'];
   const normalizeHeader=value=>String(value??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
   function workbookValues(headers){
     const values=new Set();
@@ -29,6 +30,7 @@ window.Drawer=(()=>{
   }
   function optionsFor(header){
     if(header==='Gender')return genderOptions;
+    if(normalizeHeader(header)==='cft')return cftOptions;
     if(staffFields.has(header)){
       return [...new Set([...staffDefaults,...workbookValues(staffHeaders)])]
         .sort((a,b)=>a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'}));
@@ -45,8 +47,11 @@ window.Drawer=(()=>{
     if(!isSelect)return `<input class="filter-input" ${binding} value="${esc(value)}">`;
     const options=optionsFor(header);
     const hasUnsupportedGender=header==='Gender'&&value&&!options.includes(value);
+    const hasUnsupportedCft=normalizeHeader(header)==='cft'&&value&&!options.includes(value);
     const choices=value&&!options.includes(value)&&header!=='Gender'?[value,...options]:options;
-    return `<select class="select" ${binding}><option value="" ${value===''?'selected':''}>Select…</option>${hasUnsupportedGender?`<option value="${esc(value)}" selected disabled>Current: ${esc(value)}</option>`:''}${choices.map(option=>`<option value="${esc(option)}" ${value===option?'selected':''}>${esc(option)}</option>`).join('')}</select>`;
+    const preservedValue=hasUnsupportedGender||hasUnsupportedCft?`<option value="${esc(value)}" selected disabled>Current: ${esc(value)}</option>`:'';
+    const menuChoices=hasUnsupportedCft?options:choices;
+    return `<select class="select" ${binding}><option value="" ${value===''?'selected':''}>Select…</option>${preservedValue}${menuChoices.map(option=>`<option value="${esc(option)}" ${value===option?'selected':''}>${esc(option)}</option>`).join('')}</select>`;
   }
   function open(sheetIndex,rowIndex,displayColumns=null){
     const sheet=AppState.data.sheets[sheetIndex],row=AppState.rowsFor(sheet).find(item=>item.index===rowIndex);
@@ -55,14 +60,14 @@ window.Drawer=(()=>{
       ?displayColumns.map(({header,sourceIndex,displayValue})=>({header,value:displayValue??(sourceIndex<0?'—':AppState.displayCell(sheet,row.index,sourceIndex))}))
       :sheet.headers.map((header,column)=>({header:header||'—',value:AppState.displayCell(sheet,row.index,column)}));
     const drawer=document.getElementById('drawer');
-    const editButton=AppState.currentUser?.role==='admin'?'<button id="drawerEdit" class="select">Edit row</button>':'';
+    const editButton=AppState.canEdit()?'<button id="drawerEdit" class="select">Edit row</button>':'';
     drawer.innerHTML=`<div class="drawer-head"><div><div class="font-semibold">${esc(sheet.name)}</div><div class="text-xs text-slate-500">Source row ${row.sourceRow}</div></div><div class="drawer-head-actions">${editButton}<button id="drawerClose" class="icon-btn" aria-label="Close row details">×</button></div></div><div class="drawer-body">${fields.map(({header,value})=>`<div class="field-grid"><div class="field-label">${esc(header||'—')}</div><div class="field-value">${esc(value)}</div></div>`).join('')}</div>`;
     drawer.classList.add('open');drawer.setAttribute('aria-hidden','false');document.getElementById('drawerBackdrop').classList.add('open');
     document.getElementById('drawerClose').onclick=close;
     document.getElementById('drawerEdit')?.addEventListener('click',()=>openEdit(sheetIndex,rowIndex,displayColumns));
   }
   function openEdit(sheetIndex,rowIndex,displayColumns=null){
-    AppState.requireAdmin();
+    AppState.requireEditor();
     const sheet=AppState.data.sheets[sheetIndex];
     if(!sheet||!Array.isArray(sheet.matrix[rowIndex]))return;
     const columns=displayColumns||sheet.headers.map((header,sourceIndex)=>({header,sourceIndex}));
@@ -96,7 +101,7 @@ window.Drawer=(()=>{
     saveButton.onclick=()=>saveEdit(sheetIndex,rowIndex,initialValues);
   }
   async function saveEdit(sheetIndex,rowIndex,initialValues){
-    AppState.requireAdmin();
+    AppState.requireEditor();
     const drawer=document.getElementById('drawer');
     const changes={};
     const newColumns={};
@@ -122,7 +127,7 @@ window.Drawer=(()=>{
     }
   }
   function openCreate(initialSheetIndex=0){
-    AppState.requireAdmin();
+    AppState.requireEditor();
     if(!AppState.data.sheets.length){
       App.toast('Import a workbook before creating a row.','error');
       return;

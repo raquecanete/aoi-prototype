@@ -146,13 +146,21 @@ window.FilesView=(()=>{
 
   function renderFileRows(files){
     if(activeView()==='cards'){
-      return `<div class="files-card-grid">${files.map(file=>`<article class="file-library-card"><div class="file-card-top"><span class="file-type-mark">${fileType(file.originalFileName)}</span>${file.pinned?'<span class="pinned-label">Pinned</span>':''}</div><strong class="file-card-name" title="${esc(file.name)}">${esc(file.name)}</strong><span class="file-card-rows">${rowsForFile(file)} rows · ${file.rowCounts?.length||0} sheets</span><div class="file-card-meta"><span>Imported ${dateText(file.importedAt)}</span><span>Modified ${dateText(file.lastModifiedAt)}</span><span>Opened ${dateText(file.lastOpenedAt)}</span><span>${formatBytes(file.sizeBytes)}</span></div><div class="file-card-status"><span>v${file.currentVersion}</span><span class="file-status ${file.status==='Archived'?'archived':''}">${esc(file.status)}</span></div><div class="file-card-actions"><button type="button" class="file-open-button" data-file-action="open" data-id="${esc(file.id)}">Open workbook</button>${renderFileActions(file,false)}</div></article>`).join('')}</div>`;
+      return `<div class="files-card-grid">${files.map(file=>`<article class="file-library-card"><div class="file-card-top"><span class="file-type-mark">${fileType(file.originalFileName)}</span>${file.pinned?'<span class="pinned-label">Pinned</span>':''}</div><strong class="file-card-name" title="${esc(file.name)}">${esc(file.name)}</strong><span class="file-card-rows">${rowsForFile(file)} rows · ${file.rowCounts?.length||0} sheets</span><div class="file-card-meta"><span>Imported ${dateText(file.importedAt)}</span><span>Modified ${dateText(file.lastModifiedAt)}</span><span>Opened ${dateText(file.lastOpenedAt)}</span><span>${formatBytes(file.sizeBytes)}</span></div><div class="file-card-status"><span>v${file.currentVersion}</span><span class="file-status ${file.status==='Archived'?'archived':''}">${esc(file.status)}</span></div><div class="file-card-actions">${file.status!=='Archived'?`<button type="button" class="file-open-button" data-file-action="open" data-id="${esc(file.id)}">Open workbook</button>`:''}${renderFileActions(file,false)}</div></article>`).join('')}</div>`;
     }
     return `<div class="grid-scroll files-table-scroll"><table class="data-table files-table"><thead><tr><th>Workbook</th><th>Sheets &amp; rows</th><th>Last modified</th><th>Last opened</th><th>Version</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${files.map(file=>`<tr><td><div class="file-name-cell"><span class="file-type-mark">${fileType(file.originalFileName)}</span><span class="file-name-copy"><strong title="${esc(file.name)}">${esc(file.name)}</strong><small>${esc(file.originalFileName)} · ${dateText(file.importedAt)} · ${formatBytes(file.sizeBytes)}</small></span>${file.pinned?'<span class="pinned-indicator" title="Pinned">★</span>':''}</div></td><td><strong>${rowsForFile(file)}</strong><span class="file-sheet-count">${(file.rowCounts||[]).map(sheet=>`${esc(sheet.name)} ${sheet.rows}`).join(' · ')}</span></td><td>${dateText(file.lastModifiedAt)}</td><td>${dateText(file.lastOpenedAt)}</td><td><span class="file-version">v${file.currentVersion}</span></td><td><span class="file-status ${file.status==='Archived'?'archived':''}">${esc(file.status)}</span></td><td>${renderFileActions(file)}</td></tr>`).join('')}</tbody></table></div>`;
   }
 
   function renderFileActions(file,includeOpen=true){
-    return `<div class="file-row-actions">${includeOpen?`<button type="button" class="file-open-button" data-file-action="open" data-id="${esc(file.id)}">Open</button>`:''}<label class="sr-only" for="fileActions-${esc(file.id)}">More actions for ${esc(file.name)}</label><select id="fileActions-${esc(file.id)}" class="file-more-select" data-file-menu data-id="${esc(file.id)}" aria-label="More actions for ${esc(file.name)}"><option value="">More</option><option value="history">Version history</option><option value="export">Export workbook</option><option value="update">Update from Excel</option><option value="rename">Rename</option><option value="duplicate">Duplicate</option><option value="pin">${file.pinned?'Unpin':'Pin'}</option><option value="archive">${file.status==='Archived'?'Restore':'Archive'}</option><option value="delete">Delete</option></select></div>`;
+    const role=AppState.currentUser?.role;
+    const actions=file.status==='Archived'
+      ?role==='admin'?'<option value="archive">Restore</option><option value="delete">Delete</option>':''
+      :role==='admin'
+      ?'<option value="history">Version history</option><option value="export">Export workbook</option><option value="update">Update from Excel</option><option value="rename">Rename</option><option value="duplicate">Duplicate</option><option value="pin">'+(file.pinned?'Unpin':'Pin')+'</option><option value="archive">'+(file.status==='Archived'?'Restore':'Archive')+'</option><option value="delete">Delete</option>'
+      :AppState.canEdit(role)
+        ?'<option value="history">Version history</option><option value="update">Update from Excel</option>'
+        :'<option value="history">Version history</option>';
+    return `<div class="file-row-actions">${includeOpen&&file.status!=='Archived'?`<button type="button" class="file-open-button" data-file-action="open" data-id="${esc(file.id)}">Open</button>`:''}${actions?`<label class="sr-only" for="fileActions-${esc(file.id)}">More actions for ${esc(file.name)}</label><select id="fileActions-${esc(file.id)}" class="file-more-select" data-file-menu data-id="${esc(file.id)}" aria-label="More actions for ${esc(file.name)}"><option value="">More</option>${actions}</select>`:''}</div>`;
   }
 
   function fileType(name){
@@ -214,6 +222,9 @@ window.FilesView=(()=>{
     const file=await AppState.getFile(fileId);
     if(!file)return;
     try{
+      if(file.status==='Archived'&&!['archive','delete'].includes(action)){
+        throw new Error('Archived files are hidden from workspace pages. Restore the file before opening or editing it.');
+      }
       if(action==='open'){
         if(AppState.activeFileId===fileId)App.navigate('dashboard');
         else await App.openFile(fileId);
@@ -221,6 +232,12 @@ window.FilesView=(()=>{
       }
       if(action==='history'){await showHistory(file);return}
       if(action==='export'){await exportFile(file);return}
+      if(action==='update'){
+        AppState.requireEditor();
+        ImportWizard.setUpdateTarget(fileId);
+        App.navigate('import');
+        return;
+      }
       AppState.requireAdmin();
       if(action==='rename'){
         const name=window.prompt('Rename file:',file.name);
@@ -238,10 +255,6 @@ window.FilesView=(()=>{
         const confirmation=window.prompt(`Type "${file.name}" to permanently delete this file and its history:`);
         if(confirmation!==file.name)return;
         await AppState.deleteFile(fileId);
-      }else if(action==='update'){
-        ImportWizard.setUpdateTarget(fileId);
-        App.navigate('import');
-        return;
       }
       App.toast('File updated.');
       await render();
@@ -252,15 +265,17 @@ window.FilesView=(()=>{
   }
 
   async function exportFile(file,versionNo=file.currentVersion){
+    if(file.status==='Archived')throw new Error('Archived files cannot be exported. Restore the file first.');
     const version=await AppState.getVersion(file.id,versionNo);
     if(!version)throw new Error('The selected version could not be found.');
     ExportView.downloadWorkbookData(version.data,`${file.name}.xlsx`);
   }
 
   async function showHistory(file){
+    if(file.status==='Archived')throw new Error('Archived file contents are unavailable. Restore the file to view its history.');
     const versions=(await AppState.versionsFor(file.id)).sort((a,b)=>b.versionNo-a.versionNo);
     const drawer=document.getElementById('drawer');
-    drawer.innerHTML=`<div class="drawer-head"><div><div class="font-semibold">Version history · ${esc(file.name)}</div><div class="text-xs text-slate-500">${versions.length} saved version${versions.length===1?'':'s'}</div></div><button id="historyClose" class="icon-btn" aria-label="Close version history">×</button></div><div class="drawer-body"><div class="version-history-list">${versions.map(version=>`<article class="version-history-item"><div class="version-history-heading"><strong>Version ${version.versionNo}</strong><time datetime="${esc(version.createdAt)}">${esc(dateTime(version.createdAt))}</time></div><p>${esc(version.createdBy)}${version.note?` · ${esc(version.note)}`:''}</p><small>${esc(version.changeSummary)}</small><div class="version-actions"><button class="select" data-version-action="view" data-version="${version.versionNo}">View</button><button class="select" data-version-action="compare" data-version="${version.versionNo}">Compare with current</button><button class="select" data-version-action="export" data-version="${version.versionNo}">Export</button><button class="select" data-version-action="restore" data-version="${version.versionNo}">Restore</button></div></article>`).join('')}</div><div id="versionPreview"></div></div>`;
+    drawer.innerHTML=`<div class="drawer-head"><div><div class="font-semibold">Version history · ${esc(file.name)}</div><div class="text-xs text-slate-500">${versions.length} saved version${versions.length===1?'':'s'}</div></div><button id="historyClose" class="icon-btn" aria-label="Close version history">×</button></div><div class="drawer-body"><div class="version-history-list">${versions.map(version=>`<article class="version-history-item"><div class="version-history-heading"><strong>Version ${version.versionNo}</strong><time datetime="${esc(version.createdAt)}">${esc(dateTime(version.createdAt))}</time></div><p>${esc(version.createdByName||version.createdBy)}${version.createdByDeleted?' (deleted user)':''}${version.note?` · ${esc(version.note)}`:''}</p><small>${esc(version.changeSummary)}</small><div class="version-actions"><button class="select" data-version-action="view" data-version="${version.versionNo}">View</button><button class="select" data-version-action="compare" data-version="${version.versionNo}">Compare with current</button>${AppState.currentUser?.role==='admin'?`<button class="select" data-version-action="export" data-version="${version.versionNo}">Export workbook</button><button class="select" data-version-action="restore" data-version="${version.versionNo}">Restore</button>`:''}</div></article>`).join('')}</div><div id="versionPreview"></div></div>`;
     drawer.classList.add('open');
     drawer.setAttribute('aria-hidden','false');
     document.getElementById('drawerBackdrop').classList.add('open');
@@ -271,6 +286,7 @@ window.FilesView=(()=>{
   }
 
   async function runVersionAction(file,versionNo,action){
+    if(file.status==='Archived')throw new Error('Archived file contents are unavailable. Restore the file first.');
     const version=await AppState.getVersion(file.id,versionNo);
     if(!version)return;
     if(action==='export'){

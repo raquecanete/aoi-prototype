@@ -1,4 +1,5 @@
 window.StyleManagement=(()=>{
+  const cftOptions=['Ulfa','Egip','Febri','Maya','Erna','Annalyn','Handoko','Salim','Anik','Tuty','Andi','Rizky'];
   const fieldAliases={
     style:['Style','Style No.','Style No','Style Number','Style #'],
     article:['Article Number','Article No.','Article No','Article #'],
@@ -697,7 +698,7 @@ window.StyleManagement=(()=>{
   }
 
   function renderStyleDetailsCard(group){
-    const editButton=AppState.currentUser?.role==='admin'
+    const editButton=AppState.canEdit()
       ?'<button type="button" class="select" id="style-edit-details">Edit details</button>'
       :'';
     return `<section class="style-detail-card style-fields-card"><div class="style-detail-card-heading"><h3>Style Details</h3>${editButton}</div><dl class="style-style-fields">${styleDetailFields.map(field=>summaryItem(field.label,styleFieldDisplayValue(group,field))).join('')}</dl></section>`;
@@ -720,10 +721,12 @@ window.StyleManagement=(()=>{
       const common=`class="${field.type==='select'||field.type==='staff'?'select':'filter-input'}" data-style-detail-field="${field.key}"`;
       if(field.type==='select'||field.type==='staff'){
         const options=field.type==='staff'
-          ?[...staffOptions].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'}))
+          ?field.key==='cft'?cftOptions:[...staffOptions].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true,sensitivity:'base'}))
           :field.options;
-        const choices=value&&!options.includes(value)?[value,...options]:options;
-        return `<label class="style-detail-edit-field"><span>${esc(field.label)}</span><select ${common}><option value="" ${value===''?'selected':''}>Select…</option>${choices.map(option=>`<option value="${esc(option)}" ${value===option?'selected':''}>${esc(option)}</option>`).join('')}</select></label>`;
+        const unsupportedCft=field.key==='cft'&&value&&!options.includes(value);
+        const choices=field.key==='cft'?options:value&&!options.includes(value)?[value,...options]:options;
+        const preservedValue=unsupportedCft?`<option value="${esc(value)}" selected disabled>Current: ${esc(value)}</option>`:'';
+        return `<label class="style-detail-edit-field"><span>${esc(field.label)}</span><select ${common}><option value="" ${value===''?'selected':''}>Select…</option>${preservedValue}${choices.map(option=>`<option value="${esc(option)}" ${value===option?'selected':''}>${esc(option)}</option>`).join('')}</select></label>`;
       }
       const durationAttributes=field.type==='duration'?'inputmode="numeric" placeholder="HH:mm"':'';
       const articleCountAttributes=field.type==='article-count'?'min="0" step="1" readonly':'';
@@ -797,12 +800,12 @@ window.StyleManagement=(()=>{
       const cells=[line.document,line.part,line.rawCode,line.material,line.supplier,cons,line.fbc,line.ordered,line.delivered,line.balance,line.po];
       return renderMaterialLineRow(line,cells);
     }).join('');
-    const editHint=AppState.currentUser?.role==='admin'?'<span class="style-line-edit-hint">Click a row to edit its details.</span>':'';
+    const editHint=AppState.canEdit()?'<span class="style-line-edit-hint">Click a row to edit its details.</span>':'';
     return `<div class="style-tab-heading style-lines-heading"><div><h3>Material Lines</h3><p>${lines.length} line${lines.length===1?'':'s'}${selectedArticle?' for the selected article':''}${selectedMo?' for the selected MO':''}</p>${editHint}</div><div class="style-line-actions"><label class="sr-only" for="style-line-search">Search material lines</label><input id="style-line-search" class="filter-input" type="search" value="${esc(state.lineQuery||'')}" placeholder="Search these lines"><button type="button" class="select" data-open-main-lines>Open in Material Lines</button></div></div><div class="style-detail-table-wrap style-lines-table-wrap"><table class="style-detail-table style-material-lines"><thead><tr>${['Document No','Part No','Code Raw Material','Material','Supplier Name','Cons + UOM','FBC','Ordered Qty','Qty Delivered','Balance ORI','PO'].map(header=>`<th>${esc(header)}</th>`).join('')}<th><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
   function renderMaterialLineRow(line,cells){
-    const editable=AppState.currentUser?.role==='admin';
+    const editable=AppState.canEdit();
     const lineLabel=line.document||line.part||line.rawCode||`source row ${line.row.index+1}`;
     const rowAttributes=editable
       ?`data-edit-line-sheet="${line.sheetIndex}" data-edit-line-row="${line.row.index}" tabindex="0" aria-label="Edit material line, ${esc(lineLabel)}"`
@@ -811,7 +814,7 @@ window.StyleManagement=(()=>{
   }
 
   function materialLineEditButton(line){
-    if(AppState.currentUser?.role!=='admin')return '';
+    if(!AppState.canEdit())return '';
     return `<button type="button" class="style-edit-source" data-edit-material-line-sheet="${line.sheetIndex}" data-edit-material-line-row="${line.row.index}">Edit line</button>`;
   }
 
@@ -851,7 +854,7 @@ window.StyleManagement=(()=>{
   }
 
   function adminEditButton(entry,label){
-    if(AppState.currentUser?.role!=='admin')return '';
+    if(!AppState.canEdit())return '';
     return `<button type="button" class="style-edit-source" data-edit-sheet="${entry.sheetIndex}" data-edit-row="${entry.row.index}">${esc(label)}</button>`;
   }
 
@@ -943,7 +946,7 @@ window.StyleManagement=(()=>{
     button.disabled=true;
     button.textContent='Saving…';
     try{
-      AppState.requireAdmin();
+      AppState.requireEditor();
       const changes={},newColumns={};
       changedFields.forEach(field=>{
         const column=sheetColumn(first.sheet,field.key),value=submitted.get(field.key);
@@ -1001,7 +1004,7 @@ window.StyleManagement=(()=>{
 
   function openMaterialLineEditor(sheetIndex,rowIndex){
     const sheet=AppState.data.sheets[sheetIndex];
-    if(!sheet||AppState.currentUser?.role!=='admin')return;
+    if(!sheet||!AppState.canEdit())return;
     const fields=['document','part','rawCode','material','supplier','cons','uom','fbc','ordered','delivered','balance','po'];
     const usedColumns=new Set();
     const columns=fields.map(field=>{
@@ -1019,7 +1022,7 @@ window.StyleManagement=(()=>{
 
   function openSourceEditor(sheetIndex,rowIndex,displayColumns=null){
     const sheet=AppState.data.sheets[sheetIndex];
-    if(!sheet||AppState.currentUser?.role!=='admin')return;
+    if(!sheet||!AppState.canEdit())return;
     sourceEditor=true;
     const styleKey=selectedStyle;
     Drawer.open(sheetIndex,rowIndex,displayColumns);

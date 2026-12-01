@@ -2,12 +2,14 @@
   'use strict';
 
   var DB_NAME = 'aoi-workbook-library';
-  var DB_VERSION = 1;
+  var DB_VERSION = 2;
   var STORE_KEYS = {
     files: 'id',
     versions: 'id',
     drafts: 'fileId',
-    settings: 'key'
+    settings: 'key',
+    users: 'id',
+    auditLog: 'id'
   };
   var storeNames = Object.keys(STORE_KEYS);
   var cache = {};
@@ -157,6 +159,21 @@
       if (!db.objectStoreNames.contains('settings')) {
         db.createObjectStore('settings', { keyPath: 'key' });
       }
+      var users;
+      if (!db.objectStoreNames.contains('users')) {
+        users = db.createObjectStore('users', { keyPath: 'id' });
+      } else {
+        users = event.target.transaction.objectStore('users');
+      }
+      if (!users.indexNames.contains('username')) {
+        users.createIndex('username', 'username', { unique: true });
+      }
+      if (!users.indexNames.contains('email')) {
+        users.createIndex('email', 'email', { unique: true });
+      }
+      if (!db.objectStoreNames.contains('auditLog')) {
+        db.createObjectStore('auditLog', { keyPath: 'id' });
+      }
     };
 
     request.onblocked = function () {
@@ -183,14 +200,14 @@
   function hydrateCache() {
     var transaction;
     try {
-      transaction = database.transaction(['files', 'settings'], 'readonly');
+      transaction = database.transaction(storeNames, 'readonly');
     } catch (error) {
       activateMemoryMode(error);
       return;
     }
 
     var failed = false;
-    ['files', 'settings'].forEach(function (name) {
+    storeNames.forEach(function (name) {
       var request = transaction.objectStore(name).getAll();
       request.onsuccess = function () {
         request.result.forEach(function (value) {

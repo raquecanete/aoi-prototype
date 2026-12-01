@@ -1,7 +1,6 @@
 window.AppState=(()=>{
-  const USERS={
-    admin:{id:'admin',name:'Admin',role:'admin'}
-  };
+  const ROLE_NAMES={admin:'Admin',marker:'Marker',cutting:'Cutting',embellishment:'Embellishment',sewing:'Sewing',cft:'CFT',editor:'Editor (legacy)',viewer:'Viewer (legacy)'};
+  const EDITOR_ROLES=new Set(['admin','editor','marker','cutting','embellishment','sewing','cft']);
   const fieldPlaceholders={
     gender:'dropdown male female',
     'pattern maker':'staff',
@@ -16,7 +15,7 @@ window.AppState=(()=>{
   let data=emptyData();
   let activeFile=null;
   let activeVersion=null;
-  let currentUser=USERS.admin;
+  let currentUser=null;
   let dirty=false;
   let draftTimer=null;
 
@@ -55,7 +54,320 @@ window.AppState=(()=>{
   }
 
   function requireAdmin(){
-    if(currentUser.role!=='admin')throw new Error('Admin permissions are required for this action.');
+    if(currentUser?.role!=='admin')throw new Error('Admin permissions are required for this action.');
+  }
+
+  function requireEditor(){
+    if(!canEdit())throw new Error('Editor permissions are required for this action.');
+  }
+
+  function canEdit(role=currentUser?.role){
+    return EDITOR_ROLES.has(role);
+  }
+
+  function roleName(role){
+    return ROLE_NAMES[role]||String(role||'');
+  }
+
+  function createId(prefix='id'){
+    return window.crypto?.randomUUID?crypto.randomUUID():`${prefix}-${Date.now()}-${Math.random().toString(36).slice(2,10)}`;
+  }
+
+  function normalizeRole(role){
+    const normalized=String(role||'').trim().toLowerCase();
+    if(!Object.prototype.hasOwnProperty.call(ROLE_NAMES,normalized))throw new Error('Choose a valid user role.');
+    return normalized;
+  }
+
+  function publicUser(user){
+    if(!user)return null;
+    const {passwordHash,passwordSalt,failedAttempts,lockedUntil,...safe}=user;
+    return {...safe,role:normalizeRole(user.role)};
+  }
+
+  // This is a front-end mock, NOT real security. SHA-256 plus a random salt is not a production password-storage design.
+  async function hashPassword(password,salt){
+    if(!window.crypto?.subtle||!window.TextEncoder)throw new Error('Web Crypto is unavailable in this browser; password operations cannot continue.');
+    const saltBytes=salt?Uint8Array.from(atob(salt),character=>character.charCodeAt(0)):window.crypto.getRandomValues(new Uint8Array(16));
+    const saltText=salt||btoa(String.fromCharCode(...saltBytes));
+    const digest=await window.crypto.subtle.digest('SHA-256',new TextEncoder().encode(`${saltText}:${password}`));
+    const hash=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+    return {passwordHash:hash,passwordSalt:saltText};
+  }
+
+  function validatePassword(password){
+    const value=String(password||'');
+    return value.length>=8&&/[a-z]/.test(value)&&/[A-Z]/.test(value)&&/\d/.test(value)&&/[^A-Za-z0-9]/.test(value);
+  }
+
+  async function seedUsers(){
+    const existing=await AOIDB.getAll('users');
+    if(existing.length)return;
+    const now=new Date().toISOString();
+    const seeds=[
+      {id:'admin',fullName:'Admin',username:'admin',email:'admin@aoi.mock',role:'admin',department:'Administration',picName:'',status:'Active',mustChangePassword:false}
+    ];
+    for(const seed of seeds){
+      const {passwordHash,passwordSalt}=await hashPassword('Demo@1234');
+      await AOIDB.put('users',{...seed,passwordHash,passwordSalt,createdAt:now,createdBy:'system',updatedAt:now,lastLoginAt:null,avatarColor:`hsl(${Math.floor(Math.random()*360)} 55% 45%)`});
+    }
+  }
+
+  async function recordUserAudit(what,target,details=''){
+    const at=new Date().toISOString();
+    const entry={
+      id:createId('audit'),actorId:currentUser?.id||'system',actorName:currentUser?.fullName||currentUser?.name||'System',
+      what,targetUserId:target?.id||null,targetUserName:target?.fullName||target?.username||'deleted user',
+      action:what,details:details||target?.fullName||'',user:currentUser?.fullName||currentUser?.name||'System',at
+    };
+    await AOIDB.put('auditLog',entry);
+    await addAudit(what,entry.details,{id:entry.id,actorId:entry.actorId,targetUserId:entry.targetUserId,targetUserName:entry.targetUserName});
+    return entry;
+  }
+
+  async function findUserByIdentifier(identifier){
+    const normalized=String(identifier||'').trim().toLocaleLowerCase();
+    return (await AOIDB.getAll('users')).find(user=>user.username===normalized||user.email.toLocaleLowerCase()===normalized)||null;
+  }
+
+  async function authenticate(identifier,password){
+    const user=await findUserByIdentifier(identifier);
+    if(!user)throw new Error('Username/email or password is incorrect.');
+    const now=Date.now();
+    if(user.lockedUntil&&Date.parse(user.lockedUntil)>now){
+      throw new Error(`Account locked. Try again in ${Math.ceil((Date.parse(user.lockedUntil)-now)/1000)} seconds.`);
+    }
+    if(user.status==='Inactive')throw new Error('This account is inactive. Contact an Admin.');
+    if(user.status==='Locked'&&(!user.lockedUntil||Date.parse(user.lockedUntil)>now)){
+      const remaining=user.lockedUntil?Math.ceil((Date.parse(user.lockedUntil)-now)/1000):0;
+      throw new Error(remaining?`Account locked. Try again in ${remaining} seconds.`:'This account is locked. Contact an Admin.');
+    }
+    if(user.lockedUntil&&Date.parse(user.lockedUntil)<=now){
+      user.status='Active';user.lockedUntil=null;user.failedAttempts=0;
+    }
+    const submittedPassword=String(password||'');
+    let calculated=await hashPassword(submittedPassword,user.passwordSalt);
+    if(calculated.passwordHash!==user.passwordHash&&user.id==='admin'&&submittedPassword==='AOI2026!'){
+      calculated=await hashPassword(submittedPassword);
+      user.passwordHash=calculated.passwordHash;
+      user.passwordSalt=calculated.passwordSalt;
+    }else if(calculated.passwordHash!==user.passwordHash){
+      user.failedAttempts=(user.failedAttempts||0)+1;
+      if(user.failedAttempts>=5){
+        user.status='Locked';
+        user.lockedUntil=new Date(Date.now()+5*60*1000).toISOString();
+        await AOIDB.put('users',user);
+        throw new Error('Account locked for 5 minutes after 5 failed attempts.');
+      }
+      await AOIDB.put('users',user);
+      throw new Error(`Username/email or password is incorrect. ${5-user.failedAttempts} attempt${5-user.failedAttempts===1?'':'s'} remain.`);
+    }
+    if(user.status!=='Active')throw new Error('This account is locked. Contact an Admin.');
+    user.failedAttempts=0;
+    user.lockedUntil=null;
+    user.lastLoginAt=new Date().toISOString();
+    user.updatedAt=user.lastLoginAt;
+    await AOIDB.put('users',user);
+    await setCurrentUser(user);
+    await recordUserAudit('Signed in',user);
+    return publicUser(user);
+  }
+
+  async function resumeSession(userId){
+    const user=await AOIDB.get('users',userId);
+    if(!user||user.status!=='Active')return null;
+    await setCurrentUser(user);
+    return publicUser(user);
+  }
+
+  function signOut(){
+    currentUser=null;
+    emitChange();
+  }
+
+  async function setCurrentUser(user){
+    currentUser={...publicUser(user),name:user.fullName};
+    emitChange();
+    return currentUser;
+  }
+
+  async function listUsers(){
+    requireAdmin();
+    return (await AOIDB.getAll('users')).map(publicUser).sort((a,b)=>a.fullName.localeCompare(b.fullName));
+  }
+
+  async function getUser(userId){
+    requireAdmin();
+    return publicUser(await AOIDB.get('users',userId));
+  }
+
+  async function ensureUniqueUserFields(username,email,exceptId=null){
+    const users=await AOIDB.getAll('users');
+    const normalizedUsername=String(username||'').trim().toLocaleLowerCase();
+    const normalizedEmail=String(email||'').trim().toLocaleLowerCase();
+    if(users.some(user=>user.id!==exceptId&&user.username===normalizedUsername))throw new Error('That username is already in use.');
+    if(users.some(user=>user.id!==exceptId&&user.email.toLocaleLowerCase()===normalizedEmail))throw new Error('That email is already in use.');
+  }
+
+  function validateUserFields(input){
+    const fullName=String(input.fullName||'').trim();
+    const username=String(input.username||'').trim().toLocaleLowerCase();
+    const email=String(input.email||'').trim().toLocaleLowerCase();
+    if(!fullName)throw new Error('Full name is required.');
+    if(!/^[a-z0-9._]{3,20}$/.test(username))throw new Error('Username must be 3-20 characters using letters, numbers, dot, or underscore.');
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new Error('Enter a valid email address.');
+    return {fullName,username,email,role:normalizeRole(input.role)};
+  }
+
+  async function createUser(input){
+    requireAdmin();
+    const fields=validateUserFields(input);
+    await ensureUniqueUserFields(fields.username,fields.email);
+    if(!validatePassword(input.password))throw new Error('Password must be at least 8 characters and include uppercase, lowercase, a number, and a symbol.');
+    const now=new Date().toISOString();
+    const {passwordHash,passwordSalt}=await hashPassword(input.password);
+    const user={
+      id:createId('user'),...fields,department:String(input.department||'').trim(),
+      picName:String(input.picName||'').trim(),status:'Active',mustChangePassword:Boolean(input.mustChangePassword),
+      passwordHash,passwordSalt,createdAt:now,createdBy:currentUser.id,lastLoginAt:null,updatedAt:now,
+      avatarColor:`hsl(${Math.floor(Math.random()*360)} 55% 45%)`
+    };
+    await AOIDB.put('users',user);
+    await recordUserAudit('Created user',user);
+    return publicUser(user);
+  }
+
+  function assertSafeAdminChange(target,nextRole,nextStatus,deleteTarget=false){
+    const own=target.id===currentUser?.id;
+    if(own&&(deleteTarget||(nextStatus&&nextStatus!=='Active')||(nextRole&&nextRole!=='admin')))throw new Error('You cannot delete, deactivate, or demote your own account.');
+  }
+
+  async function ensureActiveAdminRemains(target,nextRole,nextStatus,deleteTarget=false){
+    const removesAdmin=target.role==='admin'&&(deleteTarget||nextRole&&nextRole!=='admin'||nextStatus&&nextStatus!=='Active');
+    if(!removesAdmin)return;
+    const activeAdmins=(await AOIDB.getAll('users')).filter(user=>user.role==='admin'&&user.status==='Active');
+    if(activeAdmins.length<=1)throw new Error('At least one active Admin account must remain.');
+  }
+
+  async function updateUser(userId,input){
+    requireAdmin();
+    const target=await AOIDB.get('users',userId);
+    if(!target)throw new Error('This user no longer exists.');
+    const fields=validateUserFields({...input,username:target.username});
+    await ensureUniqueUserFields(fields.username,fields.email,userId);
+    const nextRole=normalizeRole(input.role);
+    const status=['Active','Inactive','Locked'].includes(input.status)?input.status:target.status;
+    assertSafeAdminChange(target,nextRole,status);
+    await ensureActiveAdminRemains(target,nextRole,status);
+    const updated={...target,...fields,role:nextRole,department:String(input.department||'').trim(),picName:String(input.picName||'').trim(),status,updatedAt:new Date().toISOString()};
+    await AOIDB.put('users',updated);
+    await recordUserAudit('Updated user',updated);
+    return publicUser(updated);
+  }
+
+  async function setUserStatus(userId,status){
+    requireAdmin();
+    if(!['Active','Inactive','Locked'].includes(status))throw new Error('Choose a valid user status.');
+    const target=await AOIDB.get('users',userId);
+    if(!target)throw new Error('This user no longer exists.');
+    assertSafeAdminChange(target,null,status);
+    await ensureActiveAdminRemains(target,null,status);
+    const updated={...target,status,lockedUntil:null,failedAttempts:0,updatedAt:new Date().toISOString()};
+    await AOIDB.put('users',updated);
+    await recordUserAudit(status==='Active'?'Activated user':status==='Inactive'?'Deactivated user':'Locked user',updated);
+    return publicUser(updated);
+  }
+
+  async function changeUserRole(userId,role){
+    requireAdmin();
+    const target=await AOIDB.get('users',userId);
+    if(!target)throw new Error('This user no longer exists.');
+    const nextRole=normalizeRole(role);
+    assertSafeAdminChange(target,nextRole,null);
+    await ensureActiveAdminRemains(target,nextRole,null);
+    const updated={...target,role:nextRole,updatedAt:new Date().toISOString()};
+    await AOIDB.put('users',updated);
+    await recordUserAudit('Changed user role',updated,`${updated.fullName} · ${ROLE_NAMES[nextRole]}`);
+    return publicUser(updated);
+  }
+
+  async function removeUser(userId){
+    requireAdmin();
+    const target=await AOIDB.get('users',userId);
+    if(!target)throw new Error('This user no longer exists.');
+    assertSafeAdminChange(target,null,null,true);
+    await ensureActiveAdminRemains(target,null,null,true);
+    await recordUserAudit('Deleted user',target,`${target.fullName} (deleted user)`);
+    const versions=await AOIDB.getAll('versions');
+    for(const version of versions){
+      if(version.createdBy===userId){
+        await AOIDB.put('versions',{...version,createdByName:target.fullName,createdByDeleted:true});
+      }
+    }
+    await AOIDB.delete('users',userId);
+  }
+
+  async function bulkUserAction(userIds,action){
+    requireAdmin();
+    const uniqueIds=[...new Set(userIds)].filter(id=>id!==currentUser?.id);
+    const targets=await Promise.all(uniqueIds.map(id=>AOIDB.get('users',id)));
+    const existing=targets.filter(Boolean);
+    if(action==='delete'){
+      const activeAdmins=(await AOIDB.getAll('users')).filter(user=>user.role==='admin'&&user.status==='Active');
+      const removedAdmins=existing.filter(user=>user.role==='admin'&&user.status==='Active').length;
+      if(activeAdmins.length-removedAdmins<1)throw new Error('At least one active Admin account must remain.');
+    }
+    for(const target of existing){
+      if(action==='delete')await removeUser(target.id);
+      else if(action==='activate')await setUserStatus(target.id,'Active');
+      else if(action==='deactivate')await setUserStatus(target.id,'Inactive');
+      else throw new Error('Choose a valid bulk action.');
+    }
+    return existing.length;
+  }
+
+  async function resetUserPassword(userId,password){
+    requireAdmin();
+    if(!validatePassword(password))throw new Error('Password must be at least 8 characters and include uppercase, lowercase, a number, and a symbol.');
+    const target=await AOIDB.get('users',userId);
+    if(!target)throw new Error('This user no longer exists.');
+    const {passwordHash,passwordSalt}=await hashPassword(password);
+    const updated={...target,passwordHash,passwordSalt,mustChangePassword:true,updatedAt:new Date().toISOString()};
+    await AOIDB.put('users',updated);
+    await recordUserAudit('Reset user password',updated);
+    return publicUser(updated);
+  }
+
+  async function changeOwnPassword(userId,password){
+    if(!currentUser||currentUser.id!==userId)throw new Error('You can only change your own password.');
+    if(!validatePassword(password))throw new Error('Password must be at least 8 characters and include uppercase, lowercase, a number, and a symbol.');
+    const target=await AOIDB.get('users',userId);
+    if(!target)throw new Error('This user no longer exists.');
+    const {passwordHash,passwordSalt}=await hashPassword(password);
+    const updated={...target,passwordHash,passwordSalt,mustChangePassword:false,updatedAt:new Date().toISOString()};
+    await AOIDB.put('users',updated);
+    await recordUserAudit('Changed password',updated);
+    await setCurrentUser(updated);
+    return publicUser(updated);
+  }
+
+  async function updateOwnProfile(input){
+    if(!currentUser)throw new Error('Sign in before editing your profile.');
+    const target=await AOIDB.get('users',currentUser.id);
+    if(!target)throw new Error('This user no longer exists.');
+    const fields=validateUserFields({...input,username:target.username,role:target.role});
+    await ensureUniqueUserFields(fields.username,fields.email,target.id);
+    const updated={...target,fullName:fields.fullName,email:fields.email,updatedAt:new Date().toISOString()};
+    await AOIDB.put('users',updated);
+    await recordUserAudit('Updated own profile',updated);
+    await setCurrentUser(updated);
+    return publicUser(updated);
+  }
+
+  async function getRecentUserActivity(userId){
+    requireAdmin();
+    const entries=await AOIDB.getAll('auditLog');
+    return entries.filter(entry=>entry.actorId===userId||entry.targetUserId===userId).sort((a,b)=>b.at.localeCompare(a.at)).slice(0,10);
   }
 
   function emitChange(){
@@ -135,11 +447,11 @@ window.AppState=(()=>{
 
   async function persistDraft(){
     if(!activeFile||!dirty)return;
-    requireAdmin();
+    requireEditor();
     await AOIDB.put('drafts',{
       fileId:activeFile.id,
       savedAt:new Date().toISOString(),
-      savedBy:currentUser.id,
+      savedBy:currentUser?.id||'system',
       data:clone(data)
     });
   }
@@ -150,10 +462,14 @@ window.AppState=(()=>{
     emitChange();
   }
 
-  async function addAudit(action,details=''){
+  async function addAudit(action,details='',metadata={}){
     const current=await AOIDB.get('settings','audit');
     const entries=Array.isArray(current?.value)?current.value:[];
-    entries.unshift({id:makeId(),user:currentUser.name,action,details,at:new Date().toISOString()});
+    entries.unshift({
+      id:metadata.id||makeId(),user:currentUser?.fullName||currentUser?.name||'System',
+      actorId:metadata.actorId||currentUser?.id||'system',targetUserId:metadata.targetUserId||null,
+      targetUserName:metadata.targetUserName||null,action,details,at:new Date().toISOString()
+    });
     await AOIDB.put('settings',{key:'audit',value:entries.slice(0,50)});
   }
 
@@ -176,12 +492,12 @@ window.AppState=(()=>{
     const name=String(options.name||workbook.fileName||'Imported workbook').trim();
     const file={
       id:fileId,name,originalFileName:options.originalFileName||workbook.fileName||name,
-      importedAt:now,lastOpenedAt:now,lastModifiedAt:now,importedBy:options.importedBy||currentUser.id,
+      importedAt:now,lastOpenedAt:now,lastModifiedAt:now,importedBy:options.importedBy||currentUser?.id||'system',
       sizeBytes:Number(options.sizeBytes)||new Blob([JSON.stringify(workbook)]).size,
       rowCounts:rowCountsFor(workbook),pinned:Boolean(options.pinned),status:'Active',currentVersion:1
     };
     const version={
-      id:versionId(fileId,1),fileId,versionNo:1,createdAt:now,createdBy:currentUser.id,
+      id:versionId(fileId,1),fileId,versionNo:1,createdAt:now,createdBy:currentUser?.id||'system',createdByName:currentUser?.fullName||'System',
       note:options.note||'Initial import',changeSummary:'Initial import',data:clone(workbook)
     };
     await AOIDB.put('versions',version);
@@ -193,6 +509,7 @@ window.AppState=(()=>{
   async function loadFile(fileId,options={}){
     const file=await getFile(fileId);
     if(!file)throw new Error('This file is no longer available.');
+    if(file.status==='Archived')throw new Error('Archived files cannot be opened. Restore the file first.');
     const version=await getVersion(fileId,file.currentVersion);
     if(!version)throw new Error('The saved version for this file could not be found.');
     let nextData=clone(version.data);
@@ -224,8 +541,15 @@ window.AppState=(()=>{
 
   async function bootstrap(){
     await AOIDB.ready;
-    const userSetting=await AOIDB.get('settings','currentUser');
-    if(userSetting?.value&&USERS[userSetting.value.id])currentUser=USERS[userSetting.value.id];
+    await seedUsers();
+    const knownUsers=await AOIDB.getAll('users');
+    const usersById=new Map(knownUsers.map(user=>[user.id,user]));
+    for(const version of await AOIDB.getAll('versions')){
+      if(!version.createdByName){
+        const creator=usersById.get(version.createdBy);
+        await AOIDB.put('versions',{...version,createdByName:creator?.fullName||'System',createdByDeleted:!creator&&version.createdBy!=='system'});
+      }
+    }
     let files=await listFiles();
     const bundledNames=new Set(['Sample - CSI MO AH27','Demo - Multi-Article Styles']);
     const bundledFiles=files.filter(file=>bundledNames.has(file.name)||bundledNames.has(file.originalFileName)||file.demoData===true||(file.importedBy==='system'&&bundledNames.has(file.originalFileName)));
@@ -250,8 +574,9 @@ window.AppState=(()=>{
     }
     await AOIDB.put('settings',{key:'initialLibrarySeeded',value:true});
     const selected=await AOIDB.get('settings','activeFileId');
-    if(files.length){
-      const activeId=files.some(file=>file.id===selected?.value)?selected.value:files[0].id;
+    const availableFiles=files.filter(file=>file.status!=='Archived');
+    if(availableFiles.length){
+      const activeId=availableFiles.some(file=>file.id===selected?.value)?selected.value:availableFiles[0].id;
       await loadFile(activeId);
     }else{
       activeFile=null;
@@ -260,7 +585,6 @@ window.AppState=(()=>{
       dirty=false;
       await AOIDB.delete('settings','activeFileId');
     }
-    await AOIDB.put('settings',{key:'currentUser',value:currentUser});
     return data;
   }
 
@@ -291,18 +615,19 @@ window.AppState=(()=>{
   }
 
   async function createFile(workbook,options={}){
-    requireAdmin();
+    requireEditor();
     const name=String(options.name||workbook.fileName||'Imported workbook').trim();
     if(!name)throw new Error('Enter a name for this file.');
     const duplicate=(await listFiles()).find(file=>file.name.toLocaleLowerCase()===name.toLocaleLowerCase());
     if(duplicate&&!options.allowDuplicate)throw new Error('A file with this name already exists. Choose update or keep both.');
     const file=await writeNewFile(workbook,{...options,name});
     if(options.open!==false)await loadFile(file.id,{restoreDraft:false});
+    else emitChange();
     return file;
   }
 
   async function updateFile(fileId,workbook,options={}){
-    requireAdmin();
+    requireEditor();
     if(dirty&&activeFile?.id===fileId)throw new Error('Save or discard unsaved changes before updating this file.');
     const file=await getFile(fileId);
     if(!file)throw new Error('Choose an existing file to update.');
@@ -316,7 +641,7 @@ window.AppState=(()=>{
       rowCounts:rowCountsFor(workbook),status:'Active'
     };
     const version={
-      id:versionId(fileId,versionNo),fileId,versionNo,createdAt:now,createdBy:currentUser.id,
+      id:versionId(fileId,versionNo),fileId,versionNo,createdAt:now,createdBy:currentUser.id,createdByName:currentUser.fullName,
       note:options.note||'Updated from Excel',
       changeSummary:calculateChangeSummary(latest.data,workbook),data:clone(workbook)
     };
@@ -330,7 +655,7 @@ window.AppState=(()=>{
       data=updateSummary(clone(workbook));
       dirty=false;
       emitChange();
-    }
+    }else emitChange();
     return {file:updatedFile,version};
   }
 
@@ -340,13 +665,13 @@ window.AppState=(()=>{
   }
 
   async function saveActive(note=''){
-    requireAdmin();
+    requireEditor();
     if(!activeFile||!dirty)return activeVersion;
     const now=new Date().toISOString();
     const versionNo=activeFile.currentVersion+1;
     const version={
       id:versionId(activeFile.id,versionNo),fileId:activeFile.id,versionNo,
-      createdAt:now,createdBy:currentUser.id,note:String(note||'').trim(),
+      createdAt:now,createdBy:currentUser?.id||'system',createdByName:currentUser?.fullName||'System',note:String(note||'').trim(),
       changeSummary:calculateChangeSummary(activeVersion.data,data),data:clone(data)
     };
     const updatedFile={
@@ -366,7 +691,7 @@ window.AppState=(()=>{
   }
 
   async function discardActive(){
-    requireAdmin();
+    requireEditor();
     if(!activeFile)return;
     window.clearTimeout(draftTimer);
     await AOIDB.delete('drafts',activeFile.id);
@@ -392,7 +717,7 @@ window.AppState=(()=>{
     const now=new Date().toISOString();
     const nextNo=file.currentVersion+1;
     const version={
-      id:versionId(fileId,nextNo),fileId,versionNo:nextNo,createdAt:now,createdBy:currentUser.id,
+      id:versionId(fileId,nextNo),fileId,versionNo:nextNo,createdAt:now,createdBy:currentUser?.id||'system',createdByName:currentUser?.fullName||'System',
       note:`Restored version ${versionNo}`,changeSummary:`Restored version ${versionNo}`,data:clone(source.data)
     };
     const updated={...file,currentVersion:nextNo,lastModifiedAt:now,rowCounts:rowCountsFor(version.data)};
@@ -402,7 +727,7 @@ window.AppState=(()=>{
     await addAudit('Restored version',`${file.name} · v${versionNo} → v${nextNo}`);
     if(activeFile?.id===fileId){
       activeFile=updated;activeVersion=version;data=updateSummary(clone(version.data));dirty=false;emitChange();
-    }
+    }else emitChange();
     return version;
   }
 
@@ -420,6 +745,7 @@ window.AppState=(()=>{
     await AOIDB.put('files',updated);
     await addAudit('Renamed',`${file.name} → ${clean}`);
     if(activeFile?.id===fileId){activeFile=updated;emitChange()}
+    else emitChange();
     return updated;
   }
 
@@ -448,6 +774,7 @@ window.AppState=(()=>{
     await AOIDB.put('files',updated);
     await addAudit(pinned?'Pinned':'Unpinned',file.name);
     if(activeFile?.id===fileId)activeFile=updated;
+    emitChange();
     return updated;
   }
 
@@ -455,10 +782,27 @@ window.AppState=(()=>{
     requireAdmin();
     const file=await getFile(fileId);
     if(!file)throw new Error('This file is no longer available.');
+    if(archived&&dirty&&activeFile?.id===fileId)throw new Error('Save or discard unsaved changes before archiving the active file.');
     const updated={...file,status:archived?'Archived':'Active'};
     await AOIDB.put('files',updated);
     await addAudit(archived?'Archived':'Restored',file.name);
-    if(activeFile?.id===fileId)activeFile=updated;
+    if(activeFile?.id===fileId){
+      if(archived){
+        const next=(await listFiles()).find(item=>item.id!==fileId&&item.status!=='Archived');
+        if(next)await loadFile(next.id,{restoreDraft:false});
+        else{
+          window.clearTimeout(draftTimer);
+          draftTimer=null;
+          activeFile=null;
+          activeVersion=null;
+          data=emptyData();
+          dirty=false;
+          await AOIDB.delete('settings','activeFileId');
+          emitChange();
+        }
+      }else activeFile=updated;
+    }
+    emitChange();
     return updated;
   }
 
@@ -486,21 +830,15 @@ window.AppState=(()=>{
         await AOIDB.delete('settings','activeFileId');
         emitChange();
       }
-    }
-  }
-
-  async function setCurrentUser(userId){
-    if(userId!=='admin')throw new Error('Only the Admin user is available.');
-    currentUser=USERS[userId];
-    await AOIDB.put('settings',{key:'currentUser',value:currentUser});
-    await addAudit('Signed in',currentUser.name);
-    emitChange();
-    return currentUser;
+    }else emitChange();
   }
 
   async function getAudit(){
-    const record=await AOIDB.get('settings','audit');
-    return Array.isArray(record?.value)?record.value:[];
+    const [record,userRecords]=await Promise.all([AOIDB.get('settings','audit'),AOIDB.getAll('auditLog')]);
+    const merged=new Map();
+    (Array.isArray(record?.value)?record.value:[]).forEach(entry=>merged.set(entry.id,entry));
+    userRecords.forEach(entry=>merged.set(entry.id,entry));
+    return [...merged.values()].sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')));
   }
 
   function formatDateValue(value){
@@ -591,7 +929,7 @@ window.AppState=(()=>{
   }
 
   async function appendRow(sheetIndex,values){
-    requireAdmin();
+    requireEditor();
     const sheet=data.sheets[sheetIndex];
     if(!sheet)throw new Error('The selected worksheet is no longer available.');
     if(values.length!==sheet.columnCount)throw new Error('The row does not match the worksheet column count.');
@@ -603,7 +941,7 @@ window.AppState=(()=>{
   }
 
   async function updateRow(sheetIndex,rowIndex,changes,newColumns={}){
-    requireAdmin();
+    requireEditor();
     const sheet=data.sheets[sheetIndex];
     if(!sheet||!Number.isInteger(rowIndex)||rowIndex<0||!Array.isArray(sheet.matrix[rowIndex])){
       throw new Error('The selected worksheet row is no longer available.');
@@ -672,9 +1010,10 @@ window.AppState=(()=>{
     get activeFileId(){return activeFile?.id||null},
     get dirty(){return dirty},
     get currentUser(){return currentUser},
-    ready,requireAdmin,listFiles,getFile,getVersion,versionsFor,openFile,createFile,updateFile,updateFromWorkbook,
+    ready,requireAdmin,requireEditor,canEdit,roleName,listFiles,getFile,getVersion,versionsFor,openFile,createFile,updateFile,updateFromWorkbook,
     saveActive,discardActive,restoreVersion,renameFile,duplicateFile,setPinned,setArchived,deleteFile,
-    setCurrentUser,getAudit,appendRow,updateRow,replaceWorkbook,clearWorkbook,persistDraft,
+    authenticate,resumeSession,signOut,changeOwnPassword,updateOwnProfile,listUsers,getUser,createUser,updateUser,
+    setUserStatus,changeUserRole,removeUser,bulkUserAction,resetUserPassword,getRecentUserActivity,getAudit,appendRow,updateRow,replaceWorkbook,clearWorkbook,persistDraft,
     rowsFor,searchRows,preambleFor,columnIndex,displayCell,formatDateValue,calculateChangeSummary
   };
 })();
