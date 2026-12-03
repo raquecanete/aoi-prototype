@@ -755,7 +755,7 @@ window.StyleManagement=(()=>{
     return `<div class="style-overview-grid"><section class="style-detail-card"><h3>Style summary</h3><dl>${summaryItem('Style No.',group.key)}${summaryItem('Season',group.seasons.join(', '))}${summaryItem('Product Category',group.categories.join(', '))}${summaryItem('PIC',group.pics.join(', '))}${summaryItem('Articles',group.articles.length)}${summaryItem('Manufacturing Orders',group.mos.length)}${summaryItem('Material Lines',group.lines.length)}</dl></section>
       <section class="style-detail-card"><h3>Schedule</h3><dl>${schedule.map(([label,value])=>summaryItem(label,value?formatIsoDate(value):'')).join('')}</dl></section>
       ${renderStyleDetailsCard(group)}
-      <section class="style-detail-card style-quality-card"><div class="style-detail-card-heading"><h3>Data quality</h3><button type="button" class="style-text-link" data-open-quality>View Data Quality</button></div>${issues.length?`<ul>${issues.map(issue=>`<li>${esc(issue)}</li>`).join('')}</ul>`:'<p class="style-muted">No duplicate material lines, No PO lines, or style inconsistencies found.</p>'}</section></div>`;
+      <section class="style-detail-card style-quality-card"><div class="style-detail-card-heading"><h3>Data quality</h3></div>${issues.length?`<ul>${issues.map(issue=>`<li>${esc(issue)}</li>`).join('')}</ul>`:'<p class="style-muted">No duplicate material lines, No PO lines, or style inconsistencies found.</p>'}</section></div>`;
   }
   function summaryItem(label,value){
     const content=value===0?'0':value?esc(value):'<span class="style-muted">-</span>';
@@ -896,7 +896,6 @@ window.StyleManagement=(()=>{
     const lineSearch=drawer.querySelector('#style-line-search');
     if(lineSearch)lineSearch.oninput=()=>{state.lineQuery=lineSearch.value;renderLineRows(group)};
     drawer.querySelectorAll('[data-open-main-lines]').forEach(button=>button.onclick=()=>openMainLines(group));
-    drawer.querySelectorAll('[data-open-quality]').forEach(button=>button.onclick=()=>App.navigate('quality'));
     drawer.querySelectorAll('[data-edit-sheet]').forEach(button=>button.onclick=()=>{
       openSourceEditor(Number(button.dataset.editSheet),Number(button.dataset.editRow));
     });
@@ -1157,19 +1156,6 @@ window.StyleManagement=(()=>{
     });
   }
 
-  function updateQualityLabels(){
-    const app=document.getElementById('app');
-    if(app.querySelector('h1')?.textContent.trim()!=='Data Quality')return;
-    const subtitle=app.querySelector('.page-heading .page-subtitle');
-    if(subtitle)subtitle.textContent='Reports source-cell errors and style consistency issues in the active workbook.';
-    const label=app.querySelector('.import-summary-grid .kpi:last-child .kpi-label');
-    if(label)label.textContent='Data quality issues';
-    const heading=app.querySelector('.quality-panel h2');
-    if(heading)heading.textContent='Data quality issues';
-    const empty=app.querySelector('.import-no-errors');
-    if(empty)empty.textContent='No source-cell or style consistency issues match this search.';
-  }
-
   function install(){
     if(initialized)return;
     initialized=true;
@@ -1182,27 +1168,17 @@ window.StyleManagement=(()=>{
       if(route!=='styles')closeDetail({clearHash:true});
       return originalNavigate(route);
     };
-    const navigateWithQuality=App.navigate;
-    App.navigate=route=>{
-      const result=navigateWithQuality(route);
-      if(route==='quality')requestAnimationFrame(updateQualityLabels);
-      return result;
-    };
     const originalFilesRender=FilesView.render;
     FilesView.render=async(...args)=>{
       const result=await originalFilesRender(...args);
       await addDemoBadges();
       return result;
     };
-    document.getElementById('globalSearch').addEventListener('input',()=>{
-      if(document.querySelector('#app .quality-panel'))requestAnimationFrame(updateQualityLabels);
-    });
     document.addEventListener('keydown',onKeydown,true);
     document.getElementById('drawerBackdrop').addEventListener('click',onBackdropClick,true);
     document.addEventListener('click',event=>{
       const routeButton=event.target.closest('[data-route]');
       if(routeButton&&routeButton.dataset.route!=='styles')closeDetail({clearHash:true});
-      if(routeButton?.dataset.route==='quality')requestAnimationFrame(updateQualityLabels);
       if(event.target.closest('#topImport'))closeDetail({clearHash:true});
       if(event.target.closest('[data-search-suggestion]'))closeDetail({clearHash:true});
     },true);

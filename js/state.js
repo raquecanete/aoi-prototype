@@ -490,9 +490,11 @@ window.AppState=(()=>{
     const now=new Date().toISOString();
     const fileId=options.id||makeId();
     const name=String(options.name||workbook.fileName||'Imported workbook').trim();
+    const importCategory=['MO','CSI'].includes(options.importCategory)?options.importCategory:null;
     const file={
       id:fileId,name,originalFileName:options.originalFileName||workbook.fileName||name,
       importedAt:now,lastOpenedAt:now,lastModifiedAt:now,importedBy:options.importedBy||currentUser?.id||'system',
+      ...(importCategory?{importCategory}:{}),
       sizeBytes:Number(options.sizeBytes)||new Blob([JSON.stringify(workbook)]).size,
       rowCounts:rowCountsFor(workbook),pinned:Boolean(options.pinned),status:'Active',currentVersion:1
     };
@@ -638,7 +640,8 @@ window.AppState=(()=>{
     const now=new Date().toISOString();
     const updatedFile={
       ...file,lastModifiedAt:now,currentVersion:versionNo,sizeBytes:Number(options.sizeBytes)||new Blob([JSON.stringify(workbook)]).size,
-      rowCounts:rowCountsFor(workbook),status:'Active'
+      rowCounts:rowCountsFor(workbook),status:'Active',
+      importCategory:['MO','CSI'].includes(options.importCategory)?options.importCategory:file.importCategory
     };
     const version={
       id:versionId(fileId,versionNo),fileId,versionNo,createdAt:now,createdBy:currentUser.id,createdByName:currentUser.fullName,
@@ -762,7 +765,8 @@ window.AppState=(()=>{
     }
     return createFile(version.data,{
       name:newName,originalFileName:source.originalFileName,sizeBytes:source.sizeBytes,
-      importedBy:currentUser.id,note:`Duplicated from ${source.name}`,open:false
+      importedBy:currentUser.id,note:`Duplicated from ${source.name}`,open:false,
+      importCategory:source.importCategory
     });
   }
 
@@ -940,9 +944,10 @@ window.AppState=(()=>{
     return updateSummary(data);
   }
 
-  async function updateRow(sheetIndex,rowIndex,changes,newColumns={}){
-    requireEditor();
-    const sheet=data.sheets[sheetIndex];
+  function applyRowChanges(workbook,sheetIndex,rowIndex,changes,newColumns={}){
+    if(!changes||typeof changes!=='object'||Array.isArray(changes))throw new Error('Row changes must be a set of worksheet column values.');
+    if(!newColumns||typeof newColumns!=='object'||Array.isArray(newColumns))throw new Error('New worksheet columns must be a set of header and value pairs.');
+    const sheet=workbook.sheets[sheetIndex];
     if(!sheet||!Number.isInteger(rowIndex)||rowIndex<0||!Array.isArray(sheet.matrix[rowIndex])){
       throw new Error('The selected worksheet row is no longer available.');
     }
@@ -983,10 +988,49 @@ window.AppState=(()=>{
       sheet.cellMeta[rowIndex][index]=null;
       changedCells.add(XLSX.utils.encode_cell({r:sheet.startRow+rowIndex,c:sheet.startColumn+index}));
     });
-    data.parseErrors=(data.parseErrors||[]).filter(error=>error.sheet!==sheet.name||!changedCells.has(error.cell));
-    updateSummary(data);
+    workbook.parseErrors=(workbook.parseErrors||[]).filter(error=>error.sheet!==sheet.name||!changedCells.has(error.cell));
+    return updateSummary(workbook);
+  }
+
+  async function updateRow(sheetIndex,rowIndex,changes,newColumns={}){
+    requireEditor();
+    applyRowChanges(data,sheetIndex,rowIndex,changes,newColumns);
     markDirty();
     return data;
+  }
+
+  async function updateRowInPlace(fileId,versionNo,sheetIndex,rowIndex,changes,newColumns={}){
+    requireEditor();
+    const file=await getFile(fileId);
+    if(!file||file.status==='Archived'||Number(file.currentVersion)!==Number(versionNo)){
+      throw new Error('This source changed while you were editing. Reopen its current version and try again.');
+    }
+    if(activeFile?.id===fileId&&dirty){
+      throw new Error('Save or discard unsaved changes before editing a row.');
+    }
+    if(activeFile?.id!==fileId&&await AOIDB.get('drafts',fileId)){
+      throw new Error('This file has an unsaved draft. Open it and save or discard the draft before editing a row.');
+    }
+    const version=await getVersion(fileId,file.currentVersion);
+    if(!version)throw new Error('The current file version could not be loaded.');
+    const workbook=clone(version.data);
+    applyRowChanges(workbook,sheetIndex,rowIndex,changes,newColumns);
+    const updatedVersion={...version,data:clone(workbook)};
+    const updatedFile={
+      ...file,lastModifiedAt:new Date().toISOString(),
+      sizeBytes:new Blob([JSON.stringify(workbook)]).size,rowCounts:rowCountsFor(workbook)
+    };
+    await AOIDB.put('versions',updatedVersion);
+    await AOIDB.put('files',updatedFile);
+    await addAudit('Edited row',`${file.name} · ${workbook.sheets[sheetIndex].name} row ${rowIndex+1}`);
+    if(activeFile?.id===fileId){
+      activeFile=updatedFile;
+      activeVersion=updatedVersion;
+      data=updateSummary(clone(workbook));
+      dirty=false;
+    }
+    emitChange();
+    return {file:updatedFile,version:updatedVersion};
   }
 
   async function replaceWorkbook(workbook){
@@ -1013,7 +1057,7 @@ window.AppState=(()=>{
     ready,requireAdmin,requireEditor,canEdit,roleName,listFiles,getFile,getVersion,versionsFor,openFile,createFile,updateFile,updateFromWorkbook,
     saveActive,discardActive,restoreVersion,renameFile,duplicateFile,setPinned,setArchived,deleteFile,
     authenticate,resumeSession,signOut,changeOwnPassword,updateOwnProfile,listUsers,getUser,createUser,updateUser,
-    setUserStatus,changeUserRole,removeUser,bulkUserAction,resetUserPassword,getRecentUserActivity,getAudit,appendRow,updateRow,replaceWorkbook,clearWorkbook,persistDraft,
+    setUserStatus,changeUserRole,removeUser,bulkUserAction,resetUserPassword,getRecentUserActivity,getAudit,appendRow,updateRow,updateRowInPlace,replaceWorkbook,clearWorkbook,persistDraft,
     rowsFor,searchRows,preambleFor,columnIndex,displayCell,formatDateValue,calculateChangeSummary
   };
 })();

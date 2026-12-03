@@ -367,7 +367,10 @@ window.SheetTable=(()=>{
     const seasonIndex=sourceIndexFor(mode,sheet,'Season');
     const brands=brandIndex<0?[]:mode==='monitoring'?uniqueMonitoringValues(sheet,rows,brandIndex):uniqueValues(rows,brandIndex);
     const seasons=seasonIndex<0?[]:mode==='monitoring'?uniqueMonitoringValues(sheet,rows,seasonIndex):uniqueValues(rows,seasonIndex);
-    app.innerHTML=`<div class="sheet-view-heading"><div><p class="eyebrow">IMPORTED WORKBOOK</p><h1>${esc(config.title)}</h1><p class="page-subtitle">${esc(config.description)}</p></div><div class="sheet-source"><span>Source file</span><strong title="${esc(AppState.data.fileName)}">${esc(AppState.data.fileName)}</strong></div></div>
+    const storedCategory=AppState.activeFile?.importCategory;
+    const importCategory=['MO','CSI'].includes(storedCategory)?storedCategory:mode==='requests'?'CSI':null;
+    const categoryBadge=importCategory?`<span class="file-category-badge file-category-${importCategory.toLocaleLowerCase()}">${importCategory} files</span>`:'';
+    app.innerHTML=`<div class="sheet-view-heading"><div><p class="eyebrow">IMPORTED WORKBOOK</p><h1>${esc(config.title)}</h1><p class="page-subtitle">${esc(config.description)}</p>${mode==='requests'?categoryBadge:''}</div><div class="sheet-source"><span>Source file</span><strong title="${esc(AppState.data.fileName)}">${esc(AppState.data.fileName)}</strong></div></div>
     ${preambleHtml}
     <section class="card sheet-browser">
       <div class="sheet-toolbar">

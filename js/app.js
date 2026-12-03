@@ -5,23 +5,14 @@ window.App=(()=>{
     requests:{title:'Imported File',render:()=>SheetTable.render('requests')},
     'sample-requests':{title:'Sample Request Management',render:()=>SampleRequests.render()},
     monitoring:{title:'Sample Room Monitoring',render:()=>SampleRoomMonitoring.render()},
-    quality:{title:'Data Quality',render:renderQuality},
     files:{title:'Files',render:()=>FilesView.render()},
-    export:{title:'Export',render:()=>ExportView.render()},
     activity:{title:'Recent Activity',render:()=>FilesView.renderRecentActivity()},
     import:{title:'Import workbook',render:()=>ImportWizard.render(),permission:'editor'},
     users:{title:'Users',render:()=>UserManagement.render(),permission:'admin'}
   };
   let route='dashboard';
   let searchTimer;
-  let switcherLabelLimit=null;
   const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char]));
-  function getSwitcherLabelLimit(){
-    if(window.matchMedia('(max-width: 420px)').matches)return 20;
-    if(window.matchMedia('(max-width: 760px)').matches)return 28;
-    if(window.matchMedia('(max-width: 1023px)').matches)return 36;
-    return Infinity;
-  }
   function renderSearchSuggestions(matches,query){
     const input=document.getElementById('globalSearch');
     const suggestions=document.getElementById('searchSuggestions');
@@ -93,32 +84,6 @@ window.App=(()=>{
     document.getElementById('discardWorkbook').hidden=!editor||!AppState.dirty;
   }
   async function updateAppChrome(){
-    const files=await AppState.listFiles();
-    const recent=files.filter(file=>file.status!=='Archived').sort((a,b)=>{
-      const recentTime=file=>Math.max(Date.parse(file.lastOpenedAt||'')||0,Date.parse(file.lastModifiedAt||'')||0);
-      return recentTime(b)-recentTime(a);
-    }).slice(0,8);
-    const active=AppState.activeFile;
-    const control=document.getElementById('activeFileControl');
-    const switcher=document.getElementById('activeFileSwitcher');
-    const maxLength=getSwitcherLabelLimit();
-    switcherLabelLimit=maxLength;
-    const optionLabel=file=>{
-      const name=String(file.name||'');
-      const compactName=name.length>maxLength?`${name.slice(0,maxLength-1).trimEnd()}…`:name;
-      return `<option value="${esc(file.id)}" title="${esc(name)}">${esc(compactName)} · v${file.currentVersion}</option>`;
-    };
-    control.hidden=!active;
-    if(active){
-      switcher.innerHTML=recent.map(optionLabel).join('');
-      if(!recent.some(file=>file.id===active.id)){
-        switcher.insertAdjacentHTML('beforeend',optionLabel(active));
-      }
-      switcher.value=active.id;
-      switcher.title=active.name;
-      switcher.setAttribute('aria-label',`Switch active workbook. Current workbook: ${active.name}`);
-      document.getElementById('activeFileMeta').textContent=AppState.dirty?'• Unsaved changes':`v${active.currentVersion}`;
-    }
     updateCreateButton();
   }
   function chooseUnsavedAction(){
@@ -166,7 +131,6 @@ window.App=(()=>{
   }
   function activeSheetIndex(){
     if(['styles','requests','monitoring'].includes(route))return SheetTable.currentSheetIndex(route);
-    if(route==='export')return Number(document.getElementById('csvSheet')?.value||0);
     return 0;
   }
   function refresh(){
@@ -205,39 +169,9 @@ window.App=(()=>{
     });
     renderSearchSuggestions(matches,query);
   }
-  async function renderQuality(){
-    const app=document.getElementById('app'),summary=Validate.summary();
-    let sampleReport;
-    try{sampleReport=await SampleData.getQualityReport()}
-    catch(error){sampleReport={issues:[{detail:`Could not read Sample Request Management data: ${error.message}`}],missingData:[],sourceRows:0,recordCount:0,displayedRows:0,selected:null,warning:null}}
-    if(!AppState.data.sheets.length&&!sampleReport.selected&&!sampleReport.warning){
-      app.innerHTML=`<div class="page-heading"><div><p class="eyebrow">WORKBOOK DATA</p><h1>Data Quality</h1><p class="page-subtitle">Inspect source-cell errors and Sample Room Monitoring data quality.</p></div></div><div class="card empty-export"><strong>No workbook loaded</strong><span>There is no active workbook. Sample Room Monitoring also has no selected source.</span><button id="emptyQualityImport" class="primary-btn">Import workbook</button></div><section class="card quality-panel srm-quality-panel"><div class="sheet-list-heading"><div><h2>Sample Room Monitoring data quality</h2><p>No Sample Request Management source is selected.</p></div></div></section>`;
-      document.getElementById('emptyQualityImport').onclick=()=>navigate('import');
-      return;
-    }
-    const query=(document.getElementById('globalSearch').value||'').trim().toLocaleLowerCase();
-    const issues=summary.all.filter(issue=>!query||`${issue.title} ${issue.detail}`.toLocaleLowerCase().includes(query));
-    const sourceIssues=sampleReport.issues||[];
-    const sourceMissing=(sampleReport.missingData||[]).flatMap(source=>source.columns.map(column=>`${source.fileName}: ${column.label} (expected ${column.expected.join(' / ')})`));
-    app.innerHTML=`<div class="page-heading"><div><p class="eyebrow">WORKBOOK DATA</p><h1>Data Quality</h1><p class="page-subtitle">Reports imported cell errors and Sample Room Monitoring source reconciliation.</p></div></div>
-    ${AppState.data.sheets.length?`<div class="kpi-grid import-summary-grid mb-4"><div class="kpi card"><div class="kpi-value">${summary.sheets}</div><div class="kpi-label">Active workbook worksheets</div></div><div class="kpi card"><div class="kpi-value">${summary.rows}</div><div class="kpi-label">Active workbook rows</div></div><div class="kpi card"><div class="kpi-value">${summary.columns}</div><div class="kpi-label">Active workbook columns</div></div><div class="kpi card"><div class="kpi-value">${summary.errors}</div><div class="kpi-label">Parse issues</div></div></div><section class="card quality-panel"><div class="sheet-list-heading"><div><h2>Active workbook cell issues</h2><p>${issues.length} of ${summary.errors} reported</p></div></div>${issues.length?`<div class="quality-issue-list">${issues.map(issue=>`<div class="quality-issue"><strong>${esc(issue.title)}</strong><span>${esc(issue.detail)}</span></div>`).join('')}</div>`:'<p class="import-no-errors">No imported Excel error cells match this search.</p>'}</section>`:''}
-    <section class="card quality-panel srm-quality-panel"><div class="sheet-list-heading"><div><h2>Sample Room Monitoring data quality</h2><p>${sampleReport.selected?`${esc(sampleReport.selected.fileName)} · v${esc(sampleReport.selected.versionNo)}`:'No source selected'}</p></div></div>
-      <p class="srm-reconciliation">Source rows: <strong>${sampleReport.sourceRows}</strong> · Request records: <strong>${sampleReport.recordCount}</strong> · Displayed styles: <strong>${sampleReport.displayedRows}</strong></p>
-      ${sampleReport.warning?`<div class="srm-warning" role="status">${esc(sampleReport.warning.message)}</div>`:''}
-      ${sourceMissing.length?`<div class="srm-quality-list"><strong>Missing data</strong>${sourceMissing.map(detail=>`<div class="quality-issue"><span>${esc(detail)}</span></div>`).join('')}</div>`:'<p class="import-no-errors">No mapped Sample Request Management columns are missing from the selected source.</p>'}
-      ${sourceIssues.length?`<div class="srm-quality-list"><strong>Source and data warnings</strong><div class="quality-issue-list">${sourceIssues.map(issue=>`<div class="quality-issue"><span>${esc(issue.detail)}</span></div>`).join('')}</div></div>`:'<p class="import-no-errors">No source reconciliation or row-quality warnings.</p>'}
-      <details class="srm-mapping-notes"><summary>Field mapping notes</summary><div class="srm-mapping-table"><div class="srm-mapping-row srm-mapping-head"><strong>Monitoring field</strong><strong>Source worksheet(s)</strong><strong>Sample Request Management column(s)</strong></div>${Object.entries(SampleData.FIELD_MAPPING).map(([label,mapping])=>`<div class="srm-mapping-row"><span>${esc(label)}</span><span>${esc(sampleReport.mappedSheets?.join(', ')||'No matching sheet detected')}</span><span>${esc(mapping.columns.join(' / '))}</span></div>`).join('')}</div></details>
-    </section>`;
-  }
   document.getElementById('navList').querySelectorAll('.nav-item').forEach(button=>button.onclick=()=>navigate(button.dataset.route));
   document.getElementById('topImport').onclick=()=>navigate('import');
   document.getElementById('createRecord').onclick=()=>Drawer.openCreate(activeSheetIndex());
-  document.getElementById('activeFileSwitcher').onchange=event=>{
-    const target=event.target.value;
-    switchFile(target).then(opened=>{
-      if(!opened)event.target.value=AppState.activeFileId;
-    });
-  };
   document.getElementById('saveWorkbook').onclick=async()=>{
     const note=window.prompt('Optional note for this version:','');
     if(note===null)return;
@@ -279,7 +213,6 @@ window.App=(()=>{
     if(route==='styles')SheetTable.search('styles');
     if(route==='requests')SheetTable.search('requests');
     if(route==='monitoring')SampleRoomMonitoring.search();
-    if(route==='quality')renderQuality();
     searchTimer=setTimeout(renderGlobalSearch,180);
   });
   document.getElementById('globalSearch').addEventListener('focus',()=>renderGlobalSearch());
@@ -313,12 +246,6 @@ window.App=(()=>{
       else document.getElementById('globalSearch').focus();
     }
   });
-  window.addEventListener('resize',()=>{
-    const nextLimit=getSwitcherLabelLimit();
-    if(nextLimit===switcherLabelLimit)return;
-    switcherLabelLimit=nextLimit;
-    updateAppChrome().catch(error=>toast(`Could not refresh the workbook switcher: ${error.message}`,'error'));
-  });
   document.addEventListener('keydown',event=>{
     if(event.key==='Escape'&&!settingsModal.hidden)closeSettings();
     if(event.key==='Escape'&&!document.getElementById('unsavedDialog').hidden){
@@ -331,9 +258,6 @@ window.App=(()=>{
     updateAppChrome().catch(error=>toast(`Could not refresh file status: ${error.message}`,'error'));
     if(route==='files')FilesView.render();
     if(route==='activity')FilesView.renderRecentActivity();
-  });
-  window.addEventListener('srm:data-changed',()=>{
-    if(route==='quality')renderQuality();
   });
   window.addEventListener('hashchange',()=>{
     if(window.location.hash==='#users'&&route!=='users')navigate('users');

@@ -13,7 +13,6 @@ window.SampleRoomMonitoring = (() => {
     { header: 'SEASON', field: 'season' },
     { header: 'STYLE', field: 'style' },
     { header: 'ART#', field: 'article' },
-    { header: 'COLORWAY', field: 'colorway' },
     { header: 'SIZE', field: 'size' },
     { header: 'QTY', field: 'quantity' },
     { header: 'Sample Status', field: 'status' },
@@ -28,21 +27,27 @@ window.SampleRoomMonitoring = (() => {
     { header: 'NAME OPERATORS', field: 'operators', group: 'Sewing' },
     { header: 'START', field: 'start', group: 'Sewing' },
     { header: 'FINISH', field: 'finish', group: 'Sewing' },
+    { header: 'WASHING IN', field: 'washingIn', group: 'Washing' },
+    { header: 'WASHING OUT', field: 'washingOut', group: 'Washing' },
     { header: 'QTY FIN', field: 'quantityFinished' },
     { header: 'BAL SEW', field: 'balanceSewing' },
     { header: 'CFT/PIC', field: 'cftPic' },
     { header: 'Inline QC', field: 'inlineQc' },
     { header: 'Status', field: 'monitoringStatus' },
     { header: 'Material Details', field: 'materialDetails' },
-    { header: 'Source', field: 'source' }
+    { header: 'File', field: 'source' }
   ];
-  const view = { query: '', status: '', sort: 'style', direction: 'asc', page: 0, pageSize: 25, scrollTop: 0 };
+  const monitoringTableColumns = [...tableColumns];
+  const searchableFields = tableColumns
+    .filter(column => column.field !== 'minisheet')
+    .map(column => column.field);
+  const view = { query: '', status: '', sort: 'source', direction: 'asc', page: 0, pageSize: 25, scrollTop: 0, fullscreen: false };
   let renderId = 0;
   let pendingRecord = null;
   let lastDataset = null;
   let refreshTimer = null;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[char]));
-  const normalize = value => String(value ?? '').toLocaleLowerCase().trim();
+  const normalize = value => String(value ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase().trim();
 
   function dateLabel(value) {
     if (!value) return '—';
@@ -75,6 +80,13 @@ window.SampleRoomMonitoring = (() => {
     try {
       const dataset = await SampleData.getDataset();
       if (token !== renderId) return;
+      const previousSourceIds = lastDataset?.selectedSources?.map(source => source.id) || [];
+      const sourceIds = dataset.selectedSources?.map(source => source.id) || [];
+      if (lastDataset && JSON.stringify(previousSourceIds) !== JSON.stringify(sourceIds)) {
+        view.sort = 'source';
+        view.direction = 'asc';
+        view.page = 0;
+      }
       lastDataset = dataset;
       paint(app, dataset);
       if (pendingRecord) {
@@ -115,7 +127,7 @@ window.SampleRoomMonitoring = (() => {
       </section>
       ${dataset.warning ? warningMarkup(dataset) : dataset.records?.length ? renderDashboard(dataset) : emptySourceMarkup(dataset)}
       ${dataset.records?.length ? renderTable(dataset) : ''}
-      <section class="card srm-data-quality-link"><span>Source rows vs displayed styles: <strong>${dataset.sourceRows || 0}</strong> vs <strong>${dataset.displayedRows || 0}</strong>. See Data Quality for missing columns, duplicates, unmatched sheets, and reconciliation details.</span><button class="select" type="button" id="srm-quality-link">View Data Quality</button></section>`;
+      <section class="card srm-data-quality-link"><span>Source rows: <strong>${dataset.sourceRows || 0}</strong> · Request records: <strong>${dataset.recordCount || 0}</strong> · Displayed styles: <strong>${dataset.displayedRows || 0}</strong></span></section>`;
     const sourceSelect = app.querySelector('#srm-source-select');
     const combineToggle = app.querySelector('#srm-combine-toggle');
     const updateCombinedSources = () => {
@@ -133,7 +145,6 @@ window.SampleRoomMonitoring = (() => {
       updateCombinedSources()
         .catch(error => App.toast(`Could not update combined sources: ${error.message}`, 'error'));
     };
-    app.querySelector('#srm-quality-link').onclick = () => App.navigate('quality');
     app.querySelector('#srm-import-source')?.addEventListener('click', openImport);
     app.querySelector('#srm-fallback')?.addEventListener('click', async () => {
       if (!window.confirm('Switch to the most recently updated active Sample Request Management source?')) return;
@@ -177,22 +188,43 @@ window.SampleRoomMonitoring = (() => {
   }
 
   function filteredGroups(dataset) {
-    const query = normalize(view.query);
+    const terms = normalize(view.query).split(/\s+/).filter(Boolean);
     const filtered = dataset.roomItems.filter(group => {
       if (view.status && !group.statuses.includes(view.status)) return false;
-      if (!query) return true;
-      return [group.style, ...group.articleNumbers, ...group.sourceNames, ...group.records.flatMap(record => Object.values(record.values))]
-        .some(value => normalize(value).includes(query));
+      if (!terms.length) return true;
+      const searchable = normalize([
+        group.style,
+        ...group.articleNumbers,
+        ...group.seasons,
+        ...group.statuses,
+        ...group.sourceNames,
+        ...group.records.flatMap(record => [
+          record.fileName,
+          record.versionNo,
+          record.sheetName,
+          record.sourceRow,
+          ...searchableFields.map(field => groupCellValue(record, field))
+        ])
+      ].join(' '));
+      return terms.every(term => searchable.includes(term));
     });
     const valueFor = (group, key) => {
       if (key === 'records') return group.records.length;
       const column = tableColumns.find(item => item.field === key);
       if (!column) return '';
-      if (key === 'source') return group.sourceNames.join(', ');
+      if (key === 'source') return `${String(group.sourceOrder).padStart(6, '0')}|${String(group.sourceFirstRow).padStart(10, '0')}`;
       if (key === 'style') return group.style;
+      if (key === 'documentNo') return uniqueDocumentNumbers(group).join(' ');
+      if (key === 'balanceSewing') return group.records.map(record => groupCellValue(record, key)).join(' ');
       return [...new Set(group.records.map(record => record.values[key]).filter(value => value && value !== '—'))].join(', ');
     };
     filtered.sort((left, right) => {
+      if (view.sort === 'source' && view.direction === 'asc') {
+        const sourceOrder = left.sourceOrder - right.sourceOrder;
+        if (sourceOrder) return sourceOrder;
+        if (left.isLastInSource !== right.isLastInSource) return left.isLastInSource ? 1 : -1;
+        return left.sourceFirstRow - right.sourceFirstRow;
+      }
       if (view.sort === 'style') {
         const leftMissing = left.style === '—';
         const rightMissing = right.style === '—';
@@ -208,9 +240,31 @@ window.SampleRoomMonitoring = (() => {
     return filtered;
   }
 
+  function uniqueDocumentNumbers(group) {
+    return [...new Set(group.records
+      .map(record => String(record.values.documentNo ?? ''))
+      .filter(value => value.trim() && value !== '—' && value !== '#N/A'))];
+  }
+
+  function groupCellValue(record, field) {
+    if (field === 'balanceSewing') {
+      const quantity = parseQuantity(record.values.quantity);
+      const finished = parseQuantity(record.values.quantityFinished);
+      if (quantity !== null && finished !== null) return String(quantity - finished);
+    }
+    return record.values[field] || '—';
+  }
+
+  function parseQuantity(value) {
+    const normalized = String(value ?? '').replace(/,/g, '').trim();
+    if (!normalized) return null;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
   function groupedHeaders() {
     const groups = [];
-    tableColumns.forEach(column => {
+    monitoringTableColumns.forEach(column => {
       const label = column.group || '';
       const previous = groups[groups.length - 1];
       if (previous?.label === label) previous.colSpan += 1;
@@ -234,24 +288,54 @@ window.SampleRoomMonitoring = (() => {
     const start = view.page * view.pageSize;
     const visible = groups.slice(start, start + view.pageSize);
     const statusOptions = dataset.statusCounts.map(item => `<option value="${esc(item.status)}" ${view.status === item.status ? 'selected' : ''}>${esc(item.status)}</option>`).join('');
-    const body = visible.map(group => `<tr class="srm-style-row" tabindex="0" data-srm-group="${esc(group.id)}" aria-label="Open style ${esc(group.style)} details">${tableColumns.map(column => {
+    const documentColumnIndex = monitoringTableColumns.findIndex(column => column.field === 'documentNo');
+    const body = visible.map(group => {
+      const documentNumbers = uniqueDocumentNumbers(group);
+      const parentRow = `<tr class="srm-style-row ${group.isFirstInSource && group.sourceOrder > 0 ? 'srm-source-first-row' : ''} ${group.isLastInSource ? 'srm-source-last-row' : ''}" tabindex="0" data-srm-group="${esc(group.id)}" aria-label="Open style ${esc(group.style)} details${group.isFirstInSource && group.sourceOrder > 0 ? ', new file starts here' : ''}${group.isLastInSource ? ', last displayed row in this file' : ''}">${monitoringTableColumns.map(column => {
       if (column.field === 'style') {
         return `<td title="${esc(group.style)}"><button class="srm-style-link" type="button" data-srm-open="${esc(group.id)}">${esc(group.style)}</button></td>`;
       }
-      if (column.field === 'source') {
-        const sourceChips = dataset.combined ? group.sourceNames.map(name => `<span class="srm-source-chip" title="${esc(name)}">${esc(name)}</span>`).join('') : '—';
-        return `<td>${sourceChips}</td>`;
+      if (column.field === 'documentNo') {
+        return `<td>${documentNumbers.length ? `<button class="srm-mo-count" type="button" data-srm-expand="${esc(group.id)}" aria-expanded="false" title="View ${documentNumbers.length} MO${documentNumbers.length === 1 ? '' : 's'}">${documentNumbers.length} MO${documentNumbers.length === 1 ? '' : 's'} <span aria-hidden="true">⌄</span></button>` : '—'}</td>`;
       }
-      const values = [...new Set(group.records.map(record => record.values[column.field]).filter(value => value && value !== '—'))];
+      if (column.field === 'source') {
+        const sourceChips = group.sourceNames.map(name => `<span class="srm-source-chip" title="${esc(name)}">${esc(name)}</span>`).join('') || '—';
+        const startMarker = group.isFirstInSource && group.sourceOrder > 0
+          ? '<span class="srm-source-start-label" title="Newly imported file starts here">New file</span>'
+          : '';
+        return `<td>${sourceChips}${startMarker}${group.isLastInSource ? '<span class="srm-source-end-label" title="Last row in file">Last row</span>' : ''}</td>`;
+      }
+      if (column.field === 'minisheet') {
+        const image = group.records.map(record => record.values.minisheet).find(value => String(value || '').startsWith('data:image/'));
+        return `<td>${image ? `<img class="srm-minisheet-thumb" src="${esc(image)}" alt="Minisheet">` : '—'}</td>`;
+      }
+      const values = [...new Set(group.records.map(record => groupCellValue(record, column.field)).filter(value => value && value !== '—'))];
       const fullValue = values.join(' · ') || '—';
       return `<td class="srm-clamp" title="${esc(fullValue)}">${esc(fullValue)}</td>`;
-    }).join('')}</tr>`).join('');
-    return `<section class="card srm-table-panel" aria-label="Sample Room Monitoring styles">
+      }).join('')}</tr>`;
+      const documentRows = documentNumbers.map(documentNo => {
+        const record = group.records.find(item => item.values.documentNo === documentNo);
+        const sourceRow = record?.sourceRows?.[0] || record;
+        const cells = monitoringTableColumns.map((column, index) => {
+          if (column.field === 'source') {
+            const recordRows = record?.sourceRows?.length ? record.sourceRows : [record];
+            const isLastInSource = group.isLastInSource && recordRows.some(row => Number(row?.sourceRow) === group.sourceLastRow);
+            return `<td><span class="srm-source-chip" title="${esc(record?.fileName || '')}">${esc(record?.fileName || '—')}</span>${isLastInSource ? '<span class="srm-source-end-label" title="Last row in file">Last row</span>' : ''}</td>`;
+          }
+          if (index !== documentColumnIndex) return '<td></td>';
+          return `<td class="srm-document-cell"><button class="srm-document-link" type="button" data-srm-document="${esc(group.id)}" data-source-id="${esc(sourceRow?.sourceId || '')}" data-sheet-index="${esc(sourceRow?.sheetIndex ?? '')}" data-row-index="${esc(sourceRow?.rowIndex ?? '')}">${esc(documentNo)}</button></td>`;
+        }).join('');
+        return `<tr class="srm-document-row" data-srm-document-parent="${esc(group.id)}" hidden>${cells}</tr>`;
+      }).join('');
+      return parentRow + documentRows;
+    }).join('');
+    return `<section class="card srm-table-panel ${view.fullscreen ? 'is-fullscreen' : ''}" aria-label="Sample Room Monitoring styles">
       <div class="srm-table-toolbar"><strong>${groups.length} ${groups.length === 1 ? 'style' : 'styles'}</strong>
-        <label><span>Search</span><input id="srm-search" class="filter-input" type="search" value="${esc(view.query)}" placeholder="Style, article, document, PIC…" aria-label="Search Sample Room Monitoring"></label>
+        <label><span>Search</span><input id="srm-search" class="filter-input" type="search" value="${esc(view.query)}" placeholder="Any field: style, article, document, PIC, source…" aria-label="Search all Sample Room Monitoring fields"></label>
         <label><span>Status</span><select id="srm-status-filter" class="select"><option value="">All statuses</option>${statusOptions}</select></label>
+        <div class="srm-table-actions"><button class="select srm-fullscreen-btn" type="button" id="srm-fullscreen">${view.fullscreen ? '<svg class="srm-fullscreen-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg><span>Exit full screen</span>' : '<svg class="srm-fullscreen-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg><span>Full screen</span>'}</button>${AppState.currentUser?.role === 'admin' && dataset.selected?.isCurrent && dataset.selected?.isActive && dataset.selected?.fileId === AppState.activeFileId ? '<button class="primary-btn" type="button" id="srm-add-row">＋ Add row</button>' : ''}</div>
       </div>
-      <div class="grid-scroll srm-table-scroll"><table class="data-table srm-table"><thead>${groupedHeaders()}<tr>${tableColumns.map(column => sortHeading(column.header, column.field)).join('')}</tr></thead><tbody>${body || `<tr><td class="sample-request-no-matches" colspan="${tableColumns.length}">No styles match the current search and filters.</td></tr>`}</tbody></table></div>
+      <div class="grid-scroll srm-table-scroll"><table class="data-table srm-table"><thead>${groupedHeaders()}<tr>${monitoringTableColumns.map(column => column.field === 'source' ? '<th scope="col" aria-label="Source file"></th>' : sortHeading(column.header, column.field)).join('')}</tr></thead><tbody>${body || `<tr><td class="sample-request-no-matches" colspan="${monitoringTableColumns.length}">No styles match the current search and filters.</td></tr>`}</tbody></table></div>
       <div class="srm-pagination"><span>Showing ${groups.length ? start + 1 : 0}–${Math.min(start + view.pageSize, groups.length)} of ${groups.length}</span><label>Rows per page <select id="srm-page-size" class="select">${pageSizeOptions.map(size => `<option value="${size}" ${view.pageSize === size ? 'selected' : ''}>${size}</option>`).join('')}</select></label><div><button class="select" id="srm-prev" type="button" ${view.page <= 0 ? 'disabled' : ''}>Previous</button><span>Page ${view.page + 1} of ${pageCount}</span><button class="select" id="srm-next" type="button" ${view.page >= pageCount - 1 ? 'disabled' : ''}>Next</button></div></div>
     </section>`;
   }
@@ -269,13 +353,13 @@ window.SampleRoomMonitoring = (() => {
     if (search) search.oninput = () => {
       view.query = search.value;
       view.page = 0;
-      rerenderTable(app, dataset);
+      rerenderTable(app, dataset, true);
     };
     const status = app.querySelector('#srm-status-filter');
     if (status) status.onchange = () => {
       view.status = status.value;
       view.page = 0;
-      rerenderTable(app, dataset);
+      rerenderTable(app, dataset, true);
     };
     app.querySelectorAll('[data-srm-sort]').forEach(button => {
       button.onclick = () => {
@@ -290,6 +374,29 @@ window.SampleRoomMonitoring = (() => {
         event.stopPropagation();
         const group = dataset.roomItems.find(item => item.id === button.dataset.srmOpen);
         if (group) openDetails(group);
+      };
+    });
+    app.querySelectorAll('[data-srm-expand]').forEach(button => {
+      button.onclick = event => {
+        event.stopPropagation();
+        const expanded = button.getAttribute('aria-expanded') === 'true';
+        button.setAttribute('aria-expanded', String(!expanded));
+        button.querySelector('span').textContent = expanded ? '⌄' : '⌃';
+        app.querySelectorAll('[data-srm-document-parent]').forEach(row => {
+          if (row.dataset.srmDocumentParent === button.dataset.srmExpand) row.hidden = expanded;
+        });
+      };
+      button.onkeydown = event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        button.click();
+      };
+    });
+    app.querySelectorAll('[data-srm-document]').forEach(button => {
+      button.onclick = event => {
+        event.stopPropagation();
+        if (!button.dataset.sourceId) return;
+        SampleRequests.openRecord(button.dataset.sourceId, Number(button.dataset.sheetIndex), Number(button.dataset.rowIndex));
       };
     });
     app.querySelectorAll('[data-srm-group]').forEach(row => {
@@ -312,16 +419,34 @@ window.SampleRoomMonitoring = (() => {
     };
     app.querySelector('#srm-prev')?.addEventListener('click', () => { view.page -= 1; rerenderTable(app, dataset); });
     app.querySelector('#srm-next')?.addEventListener('click', () => { view.page += 1; rerenderTable(app, dataset); });
+    app.querySelector('#srm-fullscreen')?.addEventListener('click', () => {
+      view.fullscreen = !view.fullscreen;
+      rerenderTable(app, dataset);
+    });
+    app.querySelector('#srm-add-row')?.addEventListener('click', () => openAddRow(dataset));
   }
 
-  function rerenderTable(app, dataset) {
-    const oldScroll = app.querySelector('.srm-table-scroll')?.scrollTop || 0;
+  function rerenderTable(app, dataset, resetScroll = false) {
+    const activeSearch = app.querySelector('#srm-search');
+    const restoreSearchFocus = document.activeElement === activeSearch;
+    const selection = restoreSearchFocus
+      ? { start: activeSearch.selectionStart, end: activeSearch.selectionEnd, direction: activeSearch.selectionDirection }
+      : null;
+    const oldScroll = resetScroll ? 0 : app.querySelector('.srm-table-scroll')?.scrollTop || 0;
     const panel = app.querySelector('.srm-table-panel');
     if (!panel) return;
     panel.outerHTML = renderTable(dataset);
     bindTable(app, dataset);
     const nextScroll = app.querySelector('.srm-table-scroll');
     if (nextScroll) nextScroll.scrollTop = oldScroll;
+    view.scrollTop = oldScroll;
+    if (restoreSearchFocus) {
+      const nextSearch = app.querySelector('#srm-search');
+      nextSearch?.focus({ preventScroll: true });
+      if (nextSearch && selection && selection.start !== null && selection.end !== null) {
+        nextSearch.setSelectionRange(selection.start, selection.end, selection.direction);
+      }
+    }
   }
 
   function alternativesFor(record) {
@@ -350,38 +475,147 @@ window.SampleRoomMonitoring = (() => {
     return -1;
   }
 
-  function recordCard(record, index, canEdit, workbookCache) {
-    const sourceRows = record.sourceRows?.length ? record.sourceRows : [record];
+  const editorOptions = {
+    onTimeDelay: ['Yes', 'No'],
+    brand: ['Puma', 'Jako', 'New Era', 'Victoria Secret', 'Aru', 'Smoothlink', 'SHCC', 'LFC', 'Bad Birdie', 'TBL', 'Oros', 'KETL', 'Admiral', 'Foundry', 'Manors', 'Kawa', 'ZeekSack', 'Stussy', 'Zorali', 'Adidas', 'Others'],
+    monitoringStatus: ['Waiting MO to Release', 'Waiting Marker to Release', 'Waiting Embro Panel', 'Waiting Printing Panel', 'Waiting Quilting Panel', 'Waiting Template Panel', 'Waiting Materials', 'Process Cutting', 'Wait Space Sewing', 'Sewing', 'Under Finishing', 'CFT inspection', 'Send to Packing', 'Send to MD', 'Shipped', 'Cancel', 'Hold', 'Dropped', 'Others'],
+    picCutting: ['Team Asfuri', 'Bulk'],
+    secondaryProcess: ['Heatransfer', 'Printing', 'Embroidery', 'Bonding', 'Template', 'Seam Sealing', 'Laser Cut', 'Quilting', 'Washing']
+  };
+  const editorPlaceholders = {
+    exFty: 'Choose the ex-factory date',
+    styleName: 'Enter the style name',
+    tarikan: 'Choose the Tarikan MO date',
+    documentNo: 'Enter the document number',
+    season: 'Enter the season',
+    style: 'Enter the style number',
+    article: 'Enter the article number',
+    size: 'Enter the size',
+    quantity: 'Enter the quantity',
+    pic: 'Enter the MD / PIC name',
+    marker: 'Choose the marker received date',
+    cuttingDate: 'Choose the cutting date',
+    sendPanel: 'Choose the panel send date',
+    receivePanel: 'Choose the panel received date',
+    line: 'Enter the sewing line',
+    operators: 'Enter the operator name',
+    start: 'Choose the sewing start date',
+    finish: 'Choose the sewing finish date',
+    washingIn: 'Choose the washing-in date',
+    washingOut: 'Choose the washing-out date',
+    quantityFinished: 'Enter the finished quantity',
+    cftPic: 'Enter the CFT / PIC name',
+    inlineQc: 'Enter the inline QC details',
+    materialDetails: 'Enter the material details'
+  };
+  const editorHints = {
+    exFty: 'Choose the ex-factory date.',
+    tarikan: 'Choose the Tarikan MO date.',
+    marker: 'Choose the marker received date.',
+    cuttingDate: 'Choose the cutting date.',
+    sendPanel: 'Choose the panel send date.',
+    receivePanel: 'Choose the panel received date.',
+    start: 'Choose the sewing start date.',
+    finish: 'Choose the sewing finish date.',
+    washingIn: 'Choose the washing-in date.',
+    washingOut: 'Choose the washing-out date.'
+  };
+
+  function editorControl(header, columnIndex, rawValue, mapping, newColumn = '') {
+    const raw = rawValue === undefined || rawValue === null || rawValue === '—' ? '' : String(rawValue);
+    const value = mapping?.date ? AppState.formatDateValue(raw) || '' : raw;
+    const columnAttribute = Number.isInteger(columnIndex)
+      ? `data-column-index="${columnIndex}"`
+      : `data-new-column="${esc(newColumn)}"`;
+    if (normalizeHeader(header) === 'minisheet') {
+      const preview = value.startsWith('data:image/') ? `<img class="srm-minisheet-preview" src="${esc(value)}" alt="Minisheet preview">` : '';
+      return `<div class="srm-minisheet-control"><input class="filter-input" type="hidden" ${columnAttribute} value="${esc(value)}"><input class="filter-input srm-minisheet-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" aria-label="Upload Minisheet image"><div class="srm-minisheet-preview-wrap">${preview}</div><button class="select srm-remove-minisheet" type="button" ${value ? '' : 'hidden'}>Remove image</button></div>`;
+    }
+    const options = Object.entries(editorOptions).find(([field]) =>
+      mapping?.field === field
+    )?.[1];
+    if (mapping?.field === 'brand') {
+      const brands = options.filter(option => option !== 'Others');
+      const customValue = value && !brands.includes(value) ? value : '';
+      return `<div class="srm-brand-control"><select class="select" name="brand" ${columnAttribute} data-srm-brand-select><option value="">Select a brand</option>${brands.map(brand => `<option value="${esc(brand)}" ${brand === value ? 'selected' : ''}>${esc(brand)}</option>`).join('')}<option value="Others" ${customValue ? 'selected' : ''}>Others</option></select><input class="filter-input" type="text" data-srm-brand-custom value="${esc(customValue)}" placeholder="Type a brand name" ${customValue ? '' : 'hidden'} ${customValue ? 'required' : ''}></div>`;
+    }
+    if (options) {
+      const values = options.includes(value) || !value ? options : [value, ...options];
+      const prompt = mapping.field === 'onTimeDelay' ? 'Select Yes or No'
+        : mapping.field === 'picCutting' ? 'Select a cutting PIC'
+          : mapping.field === 'secondaryProcess' ? 'Select a secondary process'
+            : mapping.field === 'monitoringStatus' ? 'Select a monitoring status'
+              : 'Select a brand';
+      return `<select class="select" name="${esc(mapping.field)}" ${columnAttribute}><option value="">${prompt}</option>${values.map(option => `<option value="${esc(option)}" ${option === value ? 'selected' : ''}>${esc(option)}</option>`).join('')}</select>`;
+    }
+    const type = mapping?.date ? 'date' : 'text';
+    const placeholder = value ? '' : editorPlaceholders[mapping?.field] || `Enter ${header.toLowerCase()}`;
+    const hint = editorHints[mapping?.field] || '';
+    return `<input class="filter-input" type="${type}" name="${esc(mapping?.field || header)}" ${columnAttribute} value="${esc(value)}" placeholder="${esc(placeholder)}" title="${esc(hint || placeholder)}">`;
+  }
+
+  function bindBrandControls(container) {
+    container.querySelectorAll('.srm-brand-control').forEach(control => {
+      const select = control.querySelector('[data-srm-brand-select]');
+      const customInput = control.querySelector('[data-srm-brand-custom]');
+      const updateCustomInput = () => {
+        const isOther = select.value === 'Others';
+        customInput.hidden = !isOther;
+        customInput.required = isOther;
+        if (isOther) customInput.focus();
+      };
+      select.addEventListener('change', updateCustomInput);
+      customInput.addEventListener('input', () => { select.dataset.dirty = 'true'; });
+      updateCustomInput();
+    });
+  }
+
+  function editorValue(control) {
+    if (control.matches('[data-srm-brand-select]') && control.value === 'Others') {
+      const value = control.closest('.srm-brand-control')?.querySelector('[data-srm-brand-custom]')?.value.trim();
+      if (!value) throw new Error('Type a brand name after selecting Others.');
+      return value;
+    }
+    return control.value;
+  }
+
+  function recordCard(record, index, canEdit, workbookCache, editableSourceIds) {
+    const sourceRows = record.sourceRows?.length ? [record.sourceRows[0]] : [record];
     const unsaved = record.unsaved ? '<span class="srm-unsaved-tag">Unsaved data</span>' : '';
-    const rowCards = sourceRows.map((row, rowIndex) => {
+    const rowCards = sourceRows.map(row => {
       const workbook = workbookCache.get(row.sourceId);
       const sheet = workbook?.sheets?.[row.sheetIndex];
       const sourceLinks = `<button class="select srm-open-request" type="button" data-source-id="${esc(row.sourceId)}" data-sheet-index="${row.sheetIndex}" data-row-index="${row.rowIndex}">Open in Sample Request Management · ${esc(row.sheetName)} row ${esc(row.sourceRow)}</button>`;
-      if (!canEdit) {
-        const entries = fields.map(([label, entry]) => {
-          const value = row.values?.[entry.field] || record.values[entry.field] || '—';
-          return `<div class="srm-detail-field"><span>${esc(label)}</span><strong class="srm-clamp" title="${esc(value)}">${esc(value)}</strong></div>`;
-        }).join('');
-        return `<div class="srm-source-row-card"><div class="srm-detail-grid">${entries}</div><div class="srm-record-actions">${sourceLinks}</div></div>`;
-      }
-      const editableFields = fields.filter(([, entry]) => findSourceColumn(sheet, entry) >= 0);
-      if (!editableFields.length) {
-        const entries = fields.map(([label, entry]) => {
-          const value = row.values?.[entry.field] || record.values[entry.field] || '—';
-          return `<div class="srm-detail-field"><span>${esc(label)}</span><strong class="srm-clamp" title="${esc(value)}">${esc(value)}</strong></div>`;
-        }).join('');
-        return `<div class="srm-source-row-card"><div class="srm-detail-grid">${entries}</div><div class="srm-record-actions">${sourceLinks}</div></div>`;
-      }
-      const inputs = editableFields.map(([label, entry]) => {
-        const columnIndex = findSourceColumn(sheet, entry);
-        const rawValue = sheet?.matrix?.[row.rowIndex]?.[columnIndex];
-        const value = rawValue === undefined || rawValue === null ? '' : String(rawValue);
-        return `<label class="srm-edit-field"><span>${esc(label)}</span><input class="filter-input" type="text" name="${esc(entry.field)}" data-column-index="${columnIndex}" value="${esc(value)}"></label>`;
+      const entries = tableColumns.map(column => {
+        const mapping = fields.find(([, entry]) => entry.field === column.field)?.[1];
+        const columnIndex = sheet && mapping ? findSourceColumn(sheet, mapping) : -1;
+        const rawValue = columnIndex >= 0 ? sheet.matrix?.[row.rowIndex]?.[columnIndex] : undefined;
+        const displayValue = column.field === 'source'
+          ? record.fileName || '—'
+          : column.field === 'balanceSewing'
+            ? groupCellValue(record, column.field)
+            : columnIndex >= 0
+              ? AppState.displayCell(sheet, row.rowIndex, columnIndex)
+              : record.values[column.field] || '—';
+        const image = column.field === 'minisheet' && String(displayValue).startsWith('data:image/');
+        const displayMarkup = image
+          ? `<img class="srm-minisheet-preview" src="${esc(displayValue)}" alt="Minisheet">`
+          : `<strong class="srm-clamp" title="${esc(displayValue)}">${esc(displayValue)}</strong>`;
+        const editable = canEdit && editableSourceIds.has(row.sourceId) && sheet && mapping && column.field !== 'balanceSewing';
+        const header = columnIndex >= 0 ? sheet.headers[columnIndex] : mapping?.columns[0] || column.header;
+        const control = editable
+          ? columnIndex >= 0
+            ? editorControl(header, columnIndex, rawValue, mapping)
+            : editorControl(header, null, '', mapping, header)
+          : '';
+        return editable
+          ? `<label class="srm-edit-field"><span>${esc(column.header)}</span>${control}${editorHints[mapping.field] ? `<small class="srm-edit-hint">${esc(editorHints[mapping.field])}</small>` : ''}</label>`
+          : `<div class="srm-detail-field"><span>${esc(column.header)}</span>${displayMarkup}</div>`;
       }).join('');
-      return `<form class="srm-edit-record-form" data-source-id="${esc(row.sourceId)}" data-sheet-index="${row.sheetIndex}" data-row-index="${row.rowIndex}">
-        <div class="srm-edit-grid">${inputs}</div>
-        <div class="srm-record-actions"><button class="primary-btn" type="submit">Save row</button>${sourceLinks}</div>
-      </form>`;
+      const detailGrid = `<div class="srm-detail-grid">${entries}</div>`;
+      return canEdit && sheet
+        ? `<form class="srm-edit-record-form" data-source-id="${esc(row.sourceId)}" data-sheet-index="${row.sheetIndex}" data-row-index="${row.rowIndex}">${detailGrid}<div class="srm-record-actions"><button class="primary-btn" type="submit">Save row</button>${sourceLinks}</div></form>`
+        : `<div class="srm-source-row-card">${detailGrid}<div class="srm-record-actions">${sourceLinks}</div></div>`;
     }).join('');
     return `<section class="srm-record-card"><div class="srm-record-heading"><div><h3>Request ${index + 1} · ${esc(record.fileName)}</h3><span>${esc(record.sheetName)} · row ${esc(record.sourceRow)} · v${esc(record.versionNo)} ${esc(dateLabel(record.versionAt))}</span></div>${unsaved}</div>${rowCards}</section>`;
   }
@@ -389,46 +623,198 @@ window.SampleRoomMonitoring = (() => {
   function compareMarkup(record) {
     const alternatives = alternativesFor(record);
     if (!alternatives.length) return '';
-    return `<details class="srm-compare"><summary>Compare duplicate source records (${alternatives.length})</summary><div class="srm-compare-scroll"><table class="data-table"><thead><tr><th>Field</th><th>${esc(record.fileName)} · v${esc(record.versionNo)}</th>${alternatives.map((item, index) => `<th>${esc(item.fileName)} · v${esc(item.versionNo || '—')} (${index + 1})</th>`).join('')}</tr></thead><tbody>${fields.map(([label, definition]) => `<tr><th>${esc(label)}</th><td>${esc(record.values[definition.field] || '—')}</td>${alternatives.map(item => `<td>${esc(item.values?.[definition.field] || '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`;
+    const compareFields = tableColumns.filter(column => column.field !== 'source');
+    return `<details class="srm-compare"><summary>Compare duplicate source records (${alternatives.length})</summary><div class="srm-compare-scroll"><table class="data-table"><thead><tr><th>Field</th><th>${esc(record.fileName)} · v${esc(record.versionNo)}</th>${alternatives.map((item, index) => `<th>${esc(item.fileName)} · v${esc(item.versionNo || '—')} (${index + 1})</th>`).join('')}</tr></thead><tbody>${compareFields.map(column => `<tr><th>${esc(column.header)}</th><td>${esc(record.values[column.field] || '—')}</td>${alternatives.map(item => `<td>${esc(item.values?.[column.field] || '—')}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`;
+  }
+
+  function closeDetailsModal() {
+    const modal = document.getElementById('srmDetailsModal');
+    if (!modal) return;
+    modal.classList.remove('is-open');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+
+  function bindMinisheetControls(modal) {
+    modal.querySelectorAll('.srm-minisheet-file').forEach(input => {
+      input.onchange = () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type) || file.size > 10 * 1024 * 1024) {
+          App.toast('Choose a PNG, JPEG, GIF, or WebP image up to 10 MB.', 'error');
+          input.value = '';
+          return;
+        }
+        const reader = new FileReader();
+        reader.onerror = () => App.toast('Could not read the Minisheet image.', 'error');
+        reader.onload = () => {
+          const valueInput = input.closest('.srm-minisheet-control').querySelector('[data-column-index], [data-new-column]');
+          const previewWrap = input.parentElement.querySelector('.srm-minisheet-preview-wrap');
+          const remove = input.parentElement.querySelector('.srm-remove-minisheet');
+          if (!valueInput || typeof reader.result !== 'string') return;
+          valueInput.value = reader.result;
+          valueInput.dataset.dirty = 'true';
+          previewWrap.innerHTML = `<img class="srm-minisheet-preview" src="${esc(reader.result)}" alt="Minisheet preview">`;
+          remove.hidden = false;
+        };
+        reader.readAsDataURL(file);
+      };
+    });
+    modal.querySelectorAll('.srm-remove-minisheet').forEach(button => {
+      button.onclick = () => {
+        const control = button.closest('.srm-minisheet-control');
+        const valueInput = control.querySelector('[data-column-index], [data-new-column]');
+        valueInput.value = '';
+        valueInput.dataset.dirty = 'true';
+        control.querySelector('.srm-minisheet-file').value = '';
+        control.querySelector('.srm-minisheet-preview-wrap').innerHTML = '';
+        button.hidden = true;
+      };
+    });
+  }
+
+  async function openAddRow(dataset) {
+    try {
+      AppState.requireAdmin();
+      const selected = dataset.selected;
+      if (!selected?.isCurrent || !selected.isActive || selected.fileId !== AppState.activeFileId) {
+        throw new Error('Select the active, unarchived workbook before adding a monitoring row.');
+      }
+      const source = await SampleData.getRequestSource(selected.id);
+      if (!source?.editable || !source.workbook?.sheets?.length) {
+        throw new Error('The selected source cannot be edited.');
+      }
+      const candidates = source.workbook.sheets.map((sheet, sheetIndex) => ({
+        sheet,
+        sheetIndex,
+        mapped: fields.filter(([, mapping]) => findSourceColumn(sheet, mapping) >= 0).length
+      })).filter(item => item.mapped > 0).sort((a, b) => b.mapped - a.mapped);
+      const target = candidates[0];
+      if (!target || !Number.isInteger(target.sheet.columnCount)) {
+        throw new Error('No worksheet with Sample Room Monitoring columns is available.');
+      }
+      const modal = document.getElementById('srmDetailsModal') || document.createElement('div');
+      modal.id = 'srmDetailsModal';
+      modal.className = 'srm-details-modal is-open';
+      modal.setAttribute('aria-hidden', 'false');
+      if (!modal.isConnected) document.body.appendChild(modal);
+      const controls = target.sheet.headers.map((header, columnIndex) => {
+        const mapping = fields.find(([, entry]) => entry.columns.some(candidate => normalizeHeader(candidate) === normalizeHeader(header)))?.[1];
+        const hint = editorHints[mapping?.field] ? `<small class="srm-edit-hint">${esc(editorHints[mapping.field])}</small>` : '';
+        return `<label class="srm-edit-field"><span>${esc(header||'—')}</span>${editorControl(header, columnIndex, '', mapping)}${hint}</label>`;
+      }).join('');
+      modal.innerHTML = `<section class="srm-details-dialog" role="dialog" aria-modal="true" aria-labelledby="srmAddRowTitle" tabindex="-1"><header class="srm-details-heading"><div><h2 id="srmAddRowTitle">Add monitoring row</h2><span>${esc(target.sheet.name)} · new row at end of worksheet</span></div><button id="srmDetailsClose" class="icon-btn" type="button" aria-label="Close add row form">×</button></header><div class="srm-details-body"><p class="srm-readonly-note">Enter a Document No., Style, or Article Number to identify the new request.</p><form class="srm-add-row-form" data-source-id="${esc(selected.id)}" data-sheet-index="${target.sheetIndex}"><div class="srm-edit-grid">${controls}</div><div class="srm-record-actions"><button class="primary-btn" type="submit">Add row</button></div></form></div></section>`;
+      modal.onclick = event => { if (event.target === modal) closeDetailsModal(); };
+      modal.querySelector('#srmDetailsClose').onclick = closeDetailsModal;
+      modal.querySelector('.srm-details-dialog').focus();
+      bindMinisheetControls(modal);
+      const form = modal.querySelector('.srm-add-row-form');
+      bindBrandControls(form);
+      form.onsubmit = async event => {
+        event.preventDefault();
+        const values = Array(target.sheet.columnCount).fill('');
+        try {
+          form.querySelectorAll('[data-column-index]').forEach(control => {
+            values[Number(control.dataset.columnIndex)] = editorValue(control);
+          });
+        } catch (error) {
+          App.toast(error.message, 'error');
+          return;
+        }
+        const hasIdentity = fields
+          .filter(([label, definition]) => ['Document No.', 'Style No.', 'Article Number'].includes(label))
+          .some(([, definition]) => {
+            const column = findSourceColumn(target.sheet, definition);
+            return column >= 0 && String(values[column] || '').trim() !== '';
+          });
+        if (!hasIdentity) {
+          App.toast('Enter a Document No., Style, or Article Number.', 'error');
+          return;
+        }
+        const button = form.querySelector('[type="submit"]');
+        button.disabled = true;
+        button.textContent = 'Adding…';
+        try {
+          await SampleData.appendSourceRow(selected.id, target.sheetIndex, values);
+          closeDetailsModal();
+          await render();
+          App.toast('Monitoring row added to the selected source.', 'success');
+        } catch (error) {
+          button.disabled = false;
+          button.textContent = 'Add row';
+          App.toast(`Could not add monitoring row: ${error.message}`, 'error');
+        }
+      };
+    } catch (error) {
+      App.toast(`Could not open the add-row form: ${error.message}`, 'error');
+    }
   }
 
   async function openDetails(group, savedMessage='') {
-    const drawer = document.getElementById('drawer');
-    if (!drawer) return;
-    const sourceInfo = lastDataset?.selected;
+    let modal = document.getElementById('srmDetailsModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'srmDetailsModal';
+      modal.className = 'srm-details-modal';
+      modal.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(modal);
+    }
+    const sourceInfo = (lastDataset?.sources || []).find(source => source.id === group.records[0]?.sourceId)
+      || lastDataset?.selected;
     const canEdit = AppState.currentUser?.role === 'admin';
+    const editableSourceIds = new Set((lastDataset?.sources || [])
+      .filter(source => source.isCurrent && source.status !== 'Archived')
+      .map(source => source.id));
     const workbookCache = new Map();
     const sourceIds = new Set();
     group.records.forEach(record => (record.sourceRows?.length ? record.sourceRows : [record]).forEach(row => sourceIds.add(row.sourceId)));
-    await Promise.all([...sourceIds].map(async sourceId => {
-      try {
+    try {
+      await Promise.all([...sourceIds].map(async sourceId => {
         workbookCache.set(sourceId, await SampleData.getWorkbookForSource(sourceId));
-      } catch (error) {
-        workbookCache.set(sourceId, null);
-      }
-    }));
-    drawer.innerHTML = `<div class="drawer-head"><div><div class="font-semibold">Style ${esc(group.style)}</div><div class="text-xs text-slate-500">${group.records.length} linked request ${group.records.length === 1 ? 'record' : 'records'} · ${esc(sourceInfo ? sourceLabel(sourceInfo) : 'Combined sources')}</div></div><div class="drawer-head-actions"><button id="drawerClose" class="icon-btn" type="button" aria-label="Close style details">×</button></div></div><div class="drawer-body srm-drawer-body">${savedMessage ? `<div class="srm-save-feedback" role="status">${esc(savedMessage)}</div>` : ''}<p class="srm-readonly-note">${canEdit ? 'Admin edit mode: changes are saved to the Sample Request Management source.' : 'View only. Update source data in Sample Request Management.'}</p><div class="srm-article-summary"><strong>Article Numbers</strong><span>${esc(group.articleNumbers.join(', ') || '—')}</span></div>${group.records.map((record, index) => recordCard(record, index, canEdit, workbookCache)).join('')}${group.records.map(compareMarkup).join('')}</div>`;
-    drawer.classList.add('open');
-    drawer.setAttribute('aria-hidden', 'false');
-    document.getElementById('drawerBackdrop')?.classList.add('open');
-    drawer.querySelector('#drawerClose').onclick = Drawer.close;
-    drawer.querySelectorAll('.srm-open-request').forEach(button => {
-      button.onclick = () => SampleRequests.openRecord(button.dataset.sourceId, Number(button.dataset.sheetIndex), Number(button.dataset.rowIndex));
+      }));
+    } catch (error) {
+      App.toast(`Could not load the source row details: ${error.message}`, 'error');
+      return;
+    }
+    modal.innerHTML = `<section class="srm-details-dialog" role="dialog" aria-modal="true" aria-labelledby="srmDetailsTitle" tabindex="-1"><header class="srm-details-heading"><div><h2 id="srmDetailsTitle">Style ${esc(group.style)}</h2><span>${group.records.length} linked request ${group.records.length === 1 ? 'record' : 'records'} · ${esc(sourceInfo ? sourceLabel(sourceInfo) : 'Combined sources')}</span></div><button id="srmDetailsClose" class="icon-btn" type="button" aria-label="Close style details">×</button></header><div class="srm-details-body">${savedMessage ? `<div class="srm-save-feedback" role="status">${esc(savedMessage)}</div>` : ''}<p class="srm-readonly-note">${canEdit ? 'Admin can edit current, unarchived source rows. Archived and older versions are view-only.' : 'View only. Update source data in Sample Request Management.'}</p><div class="srm-article-summary"><strong>Article Numbers</strong><span>${esc(group.articleNumbers.join(', ') || '—')}</span></div>${group.records.map((record, index) => recordCard(record, index, canEdit, workbookCache, editableSourceIds)).join('')}${group.records.map(compareMarkup).join('')}</div></section>`;
+    modal.classList.add('is-open');
+    modal.setAttribute('aria-hidden', 'false');
+    modal.onclick = event => { if (event.target === modal) closeDetailsModal(); };
+    modal.querySelector('#srmDetailsClose').onclick = closeDetailsModal;
+    const dialog = modal.querySelector('.srm-details-dialog');
+    dialog.focus();
+    bindMinisheetControls(modal);
+    bindBrandControls(modal);
+    modal.querySelectorAll('[data-column-index]:not([type="hidden"]), [data-new-column]:not([type="hidden"])').forEach(control => {
+      const eventName = control.tagName === 'SELECT' ? 'change' : 'input';
+      control.addEventListener(eventName, () => { control.dataset.dirty = 'true'; });
     });
-    drawer.querySelectorAll('.srm-edit-record-form').forEach(form => {
+    modal.querySelectorAll('.srm-open-request').forEach(button => {
+      button.onclick = () => {
+        closeDetailsModal();
+        SampleRequests.openRecord(button.dataset.sourceId, Number(button.dataset.sheetIndex), Number(button.dataset.rowIndex));
+      };
+    });
+    modal.querySelectorAll('.srm-edit-record-form').forEach(form => {
       form.onsubmit = async event => {
         event.preventDefault();
         try {
           AppState.requireAdmin();
           const changes = {};
-          form.querySelectorAll('input[data-column-index]').forEach(input => {
-            changes[input.dataset.columnIndex] = input.value;
+          const newColumns = {};
+          form.querySelectorAll('[data-dirty="true"]').forEach(input => {
+            if (input.hasAttribute('data-column-index')) changes[input.dataset.columnIndex] = editorValue(input);
+            else if (input.hasAttribute('data-new-column')) newColumns[input.dataset.newColumn] = editorValue(input);
           });
+          if (!Object.keys(changes).length && !Object.keys(newColumns).length) {
+            App.toast('No changes to save.', 'info');
+            return;
+          }
           await SampleData.updateSourceRow(
             form.dataset.sourceId,
             Number(form.dataset.sheetIndex),
             Number(form.dataset.rowIndex),
-            changes
+            changes,
+            newColumns
           );
           const refreshed = await SampleData.getDataset();
           const updatedGroup = refreshed.roomItems.find(item => item.id === group.id);
@@ -440,7 +826,6 @@ window.SampleRoomMonitoring = (() => {
         }
       };
     });
-    drawer.focus();
   }
 
   function exportCsv(dataset) {
@@ -476,7 +861,7 @@ window.SampleRoomMonitoring = (() => {
     if (local) local.value = view.query;
     if (lastDataset) {
       const app = document.getElementById('app');
-      rerenderTable(app, lastDataset);
+      rerenderTable(app, lastDataset, true);
     }
   }
 
@@ -498,6 +883,18 @@ window.SampleRoomMonitoring = (() => {
     refreshTimer = window.setTimeout(() => {
       if (document.querySelector('.nav-item.active[data-route="monitoring"]')) render();
     }, 0);
+  });
+
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (document.getElementById('srmDetailsModal')?.classList.contains('is-open')) {
+      closeDetailsModal();
+      return;
+    }
+    if (view.fullscreen) {
+      view.fullscreen = false;
+      if (lastDataset) rerenderTable(document.getElementById('app'), lastDataset);
+    }
   });
 
   return { render, search, openFromRequest };

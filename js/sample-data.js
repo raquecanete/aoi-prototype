@@ -35,6 +35,8 @@ window.SampleData = (() => {
     'Name Operators': { field: 'operators', columns: ['NAME OPERATORS', 'Operators', 'Name Operators'] },
     'Start': { field: 'start', columns: ['START', 'Start Sewing', 'Start'], date: true },
     'Finish': { field: 'finish', columns: ['FINISH', 'Finish Sewing', 'Finsih Sewing', 'Finish'], date: true },
+    'Washing In': { field: 'washingIn', columns: ['WASHING IN', 'Washing In', 'Wash In'], group: 'Washing', date: true },
+    'Washing Out': { field: 'washingOut', columns: ['WASHING OUT', 'Washing Out', 'Wash Out'], group: 'Washing', date: true },
     'Quantity Finished': { field: 'quantityFinished', columns: ['QTY FIN', 'QTY FINISH', 'QTY\nFINISH'] },
     'Balance Sewing': { field: 'balanceSewing', columns: ['BAL SEW', 'BAL. SEW', 'BAL.SEW', 'BAL.\nSEW'] },
     'CFT/PIC': { field: 'cftPic', columns: ['CFT/PIC'] },
@@ -138,6 +140,65 @@ window.SampleData = (() => {
     }
   }
 
+  async function migratePageSourceToFiles() {
+    if (!pageSource?.workbook?.sheets?.length || !AppState.canEdit()) return;
+    const fileName = String(pageSource.fileName || pageSource.workbook.fileName || 'Sample Request Management import');
+    const files = await AppState.listFiles();
+    const hasName = name => files.some(file => file.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+    const existing = files.find(file =>
+      file.status !== 'Archived' && file.name.toLocaleLowerCase() === fileName.toLocaleLowerCase()
+    );
+    const uniqueMigrationName = () => {
+      let migratedName = `${fileName} (Sample Request Management)`;
+      let suffix = 2;
+      while (hasName(migratedName)) {
+        migratedName = `${fileName} (Sample Request Management ${suffix})`;
+        suffix += 1;
+      }
+      return migratedName;
+    };
+    let file;
+    if (existing) {
+      const version = await AppState.getVersion(existing.id, existing.currentVersion);
+      if (JSON.stringify(version?.data) === JSON.stringify(pageSource.workbook)) {
+        file = existing;
+      } else if (!AppState.dirty || AppState.activeFileId !== existing.id) {
+        file = (await AppState.updateFile(existing.id, pageSource.workbook, {
+          note: 'Migrated from Sample Request Management',
+          importCategory: 'MO'
+        })).file;
+      } else {
+        file = await AppState.createFile(pageSource.workbook, {
+          name: uniqueMigrationName(),
+          originalFileName: fileName,
+          note: 'Migrated from Sample Request Management',
+          importCategory: 'MO',
+          open: false
+        });
+      }
+    } else {
+      file = await AppState.createFile(pageSource.workbook, {
+        name: hasName(fileName) ? uniqueMigrationName() : fileName,
+        originalFileName: fileName,
+        note: 'Migrated from Sample Request Management',
+        importCategory: 'MO',
+        open: false
+      });
+    }
+
+    const legacyPrefix = `page:${fileName}`;
+    if (selection.sourceId === legacyPrefix || selection.sourceId?.startsWith(`${legacyPrefix}:v`)) {
+      selection.sourceId = sourceId(file.id, file.currentVersion);
+    }
+    selection.combineSourceIds = selection.combineSourceIds.filter(id =>
+      id !== legacyPrefix && !id.startsWith(`${legacyPrefix}:v`)
+    );
+    pageSource = null;
+    await AOIDB.delete('settings', PAGE_SOURCE_KEY);
+    await persistSelection();
+    sourcesCache = null;
+  }
+
   async function initialize() {
     if (initialized) return;
     if (initializePromise) return initializePromise;
@@ -146,6 +207,7 @@ window.SampleData = (() => {
       await AppState.ready;
       lastActiveFileId = AppState.activeFileId;
       await Promise.all([loadPageSource(), loadSelection()]);
+      await migratePageSourceToFiles();
       if (pageSource && selection.sourceId === `page:${pageSource.fileName}`) {
         selection.sourceId = pageSourceId();
         await persistSelection();
@@ -189,6 +251,7 @@ window.SampleData = (() => {
           rowCount: sourceRowCount(workbook),
           isCurrent,
           isActive: isCurrent && file.status !== 'Archived',
+          importCategory: file.importCategory,
           unsaved: Boolean(activeUnsaved),
           creatorName: version.createdByName || '',
           note: version.note || ''
@@ -275,38 +338,46 @@ window.SampleData = (() => {
   async function importPageWorkbook(fileName, workbook) {
     AppState.requireEditor();
     if (!workbook?.sheets?.length) throw new Error('The workbook contains no readable worksheets.');
-    const now = new Date().toISOString();
     const cleanFileName = String(fileName || workbook.fileName || 'Sample Request Management import');
-    const previousVersions = [...(pageSource?.versions || [])];
-    if (pageSource?.workbook) {
-      previousVersions.push({
-        fileName: pageSource.fileName,
-        versionNo: pageSource.versionNo || 1,
-        importedAt: pageSource.importedAt || '',
-        versionAt: pageSource.updatedAt || pageSource.importedAt || '',
-        lastUpdatedAt: pageSource.updatedAt || pageSource.importedAt || '',
-        editCounter: pageSource.editCounter || 0,
-        workbook: pageSource.workbook,
-        isCurrent: false
-      });
+    const previousSelection = (await buildSources()).find(source => source.id === selection.sourceId);
+    const files = await AppState.listFiles();
+    const existingNames = new Set(files.map(file => file.name.toLocaleLowerCase()));
+    let storedName = cleanFileName;
+    let suffix = 2;
+    while (existingNames.has(storedName.toLocaleLowerCase())) {
+      const extensionIndex = cleanFileName.lastIndexOf('.');
+      const base = extensionIndex > 0 ? cleanFileName.slice(0, extensionIndex) : cleanFileName;
+      const extension = extensionIndex > 0 ? cleanFileName.slice(extensionIndex) : '';
+      storedName = `${base} (${suffix})${extension}`;
+      suffix += 1;
     }
-    const previousForName = previousVersions.filter(version => version.fileName === cleanFileName);
-    const currentVersionNo = pageSource?.fileName === cleanFileName ? Number(pageSource.versionNo) || 0 : 0;
-    const versionNo = Math.max(currentVersionNo, ...previousForName.map(version => Number(version.versionNo) || 0)) + 1;
-    pageSource = {
-      fileName: cleanFileName,
-      importedAt: now,
-      updatedAt: now,
-      versionNo,
-      editCounter: 0,
-      versions: previousVersions.slice(-12),
-      workbook
-    };
-    await AOIDB.put('settings', { key: PAGE_SOURCE_KEY, value: pageSource });
-    selection.sourceId = pageSourceId();
+    const file = await AppState.createFile(workbook, {
+      name: storedName,
+      originalFileName: cleanFileName,
+      note: 'Imported from Sample Request Management',
+      importCategory: 'MO',
+      open: false
+    });
+    if (!file || file.status === 'Archived') {
+      throw new Error('The imported workbook was not saved to the Files library.');
+    }
+    pageSource = null;
+    await AOIDB.delete('settings', PAGE_SOURCE_KEY);
+    sourcesCache = null;
+    const activeMoSources = (await buildSources())
+      .filter(source => source.kind === 'file' && source.isCurrent && source.isActive && source.importCategory === 'MO')
+      .sort((left, right) => String(left.importedAt || '').localeCompare(String(right.importedAt || '')));
+    const selectedSource = activeMoSources.find(source =>
+      source.fileId === (previousSelection?.fileId || file.id)
+    ) || activeMoSources.find(source => source.fileId === file.id);
+    selection.sourceId = selectedSource?.id || sourceId(file.id, file.currentVersion);
+    selection.combine = activeMoSources.length > 1;
+    selection.combineSourceIds = activeMoSources
+      .filter(source => source.id !== selection.sourceId)
+      .map(source => source.id);
     await persistSelection();
     dispatchChange('import');
-    return pageSource;
+    return file;
   }
 
   async function clearPageWorkbook() {
@@ -344,9 +415,10 @@ window.SampleData = (() => {
       ...descriptor,
       status: file.status || descriptor.status,
       fileName: file.name || descriptor.fileName,
+      importCategory: file.importCategory,
       workbook: unsaved ? AppState.data : version?.data || null,
       unsaved,
-      editable: isCurrent && file.status !== 'Archived' && AppState.activeFileId === file.id
+      editable: isCurrent && file.status !== 'Archived'
     };
   }
 
@@ -359,17 +431,118 @@ window.SampleData = (() => {
     return active ? getSourceById(active.id) : null;
   }
 
-  async function updateSourceRow(id, sheetIndex, rowIndex, changes) {
+  async function getRequestSources() {
+    await initialize();
+    const sources = await buildSources();
+    const selected = sources.find(source => source.id === selection.sourceId);
+    const activeMoSources = sources
+      .filter(source => source.kind === 'file' && source.isCurrent && source.isActive && source.importCategory === 'MO')
+      .sort((left, right) => String(left.importedAt || '').localeCompare(String(right.importedAt || '')));
+    const orderedSources = selected && activeMoSources.some(source => source.id === selected.id)
+      ? [selected, ...activeMoSources.filter(source => source.id !== selected.id)]
+      : activeMoSources;
+    if (orderedSources.length) {
+      return Promise.all(orderedSources.map(source => getSourceById(source.id)));
+    }
+    const active = await getActiveSelection();
+    return active.warning ? [] : active.selectedSources;
+  }
+
+  function applyRowChanges(sheet, rowIndex, changes, newColumns) {
+    Object.entries(newColumns).forEach(([header, value]) => {
+      let columnIndex = sheet.headers.findIndex(item =>
+        String(item ?? '').trim().toLocaleLowerCase() === header.toLocaleLowerCase()
+      );
+      if (columnIndex < 0) {
+        columnIndex = sheet.headers.length;
+        sheet.headers.push(header);
+        sheet.matrix.forEach((values, matrixRowIndex) => {
+          values.push('');
+          if (!Array.isArray(sheet.cellMeta)) sheet.cellMeta = [];
+          if (!Array.isArray(sheet.cellMeta[matrixRowIndex])) sheet.cellMeta[matrixRowIndex] = [];
+          sheet.cellMeta[matrixRowIndex].push(null);
+        });
+        if (Number.isInteger(sheet.headerRow) && sheet.headerRow >= 0 && sheet.matrix[sheet.headerRow]) {
+          sheet.matrix[sheet.headerRow][columnIndex] = header;
+        }
+        sheet.columnCount = sheet.headers.length;
+        sheet.endColumn = Number(sheet.startColumn || 0) + sheet.columnCount - 1;
+      }
+      sheet.matrix[rowIndex][columnIndex] = value;
+      if (!Array.isArray(sheet.cellMeta)) sheet.cellMeta = [];
+      if (!Array.isArray(sheet.cellMeta[rowIndex])) sheet.cellMeta[rowIndex] = [];
+      sheet.cellMeta[rowIndex][columnIndex] = null;
+    });
+    Object.entries(changes).forEach(([column, value]) => {
+      const columnIndex = Number(column);
+      sheet.matrix[rowIndex][columnIndex] = value;
+      if (!Array.isArray(sheet.cellMeta)) sheet.cellMeta = [];
+      if (!Array.isArray(sheet.cellMeta[rowIndex])) sheet.cellMeta[rowIndex] = [];
+      sheet.cellMeta[rowIndex][columnIndex] = null;
+    });
+  }
+
+  async function updateSourceRow(id, sheetIndex, rowIndex, changes, newColumns = {}) {
     AppState.requireEditor();
     const source = await getSourceById(id);
-    if (!source?.workbook?.sheets?.[sheetIndex]) throw new Error('The selected source row is no longer available.');
-    if (!Number.isInteger(rowIndex) || !Array.isArray(source.workbook.sheets[sheetIndex].matrix?.[rowIndex])) {
+    const sheet = source?.workbook?.sheets?.[sheetIndex];
+    if (!sheet) throw new Error('The selected source row is no longer available.');
+    if (!Number.isInteger(rowIndex) || !Array.isArray(sheet.matrix?.[rowIndex])) {
       throw new Error('The selected source row is no longer available.');
     }
+    if (!changes || typeof changes !== 'object' || Array.isArray(changes)) throw new Error('Row changes must be a set of worksheet column values.');
+    const normalizedChanges = {};
+    const columnCount = Number.isInteger(sheet.columnCount) ? sheet.columnCount : sheet.headers?.length || 0;
+    Object.entries(changes).forEach(([column, value]) => {
+      const columnIndex = Number(column);
+      if (!Number.isInteger(columnIndex) || columnIndex < 0 || columnIndex >= columnCount || typeof value !== 'string') {
+        throw new Error('A row change contains an invalid worksheet column or value.');
+      }
+      normalizedChanges[columnIndex] = value;
+    });
+    if (!newColumns || typeof newColumns !== 'object' || Array.isArray(newColumns)) {
+      throw new Error('New worksheet columns must be a set of header and value pairs.');
+    }
+    const normalizedNewColumns = {};
+    Object.entries(newColumns).forEach(([header, value]) => {
+      const cleanHeader = header.trim();
+      if (!cleanHeader || typeof value !== 'string') {
+        throw new Error('A new worksheet column contains an invalid header or value.');
+      }
+      normalizedNewColumns[cleanHeader] = value;
+    });
+    if (!Object.keys(normalizedChanges).length && !Object.keys(normalizedNewColumns).length) return;
+    if (!source.editable) throw new Error('Only the current, unarchived Sample Request Management source can be edited.');
     if (source.kind === 'page') {
-      if (!source.editable) throw new Error('Only the current Sample Request Management import can be edited.');
+      const pageSheet = pageSource.workbook.sheets[sheetIndex];
+      applyRowChanges(pageSheet, rowIndex, normalizedChanges, normalizedNewColumns);
+      pageSource.updatedAt = new Date().toISOString();
+      pageSource.editCounter = (Number(pageSource.editCounter) || 0) + 1;
+      pageSource.unsaved = false;
+      await AOIDB.put('settings', { key: PAGE_SOURCE_KEY, value: pageSource });
+      dispatchChange('page-row-edited');
+      return;
+    }
+    await AppState.updateRowInPlace(source.fileId, source.versionNo, sheetIndex, rowIndex, normalizedChanges, normalizedNewColumns);
+    dispatchChange('row-edited');
+  }
+
+  async function appendSourceRow(id, sheetIndex, values) {
+    AppState.requireAdmin();
+    const source = await getSourceById(id);
+    const sheet = source?.workbook?.sheets?.[sheetIndex];
+    if (!sheet || !Array.isArray(sheet.matrix)) throw new Error('The selected worksheet is no longer available.');
+    if (!source.editable || (source.kind !== 'page' && AppState.activeFileId !== source.fileId)) {
+      throw new Error('Select the active, unarchived Sample Request Management source before adding a row.');
+    }
+    if (!Array.isArray(values) || values.length !== sheet.columnCount || values.some(value => typeof value !== 'string')) {
+      throw new Error('The new row must contain a text value for every worksheet column.');
+    }
+
+    const rowIndex = sheet.matrix.length;
+    if (source.kind === 'page') {
       const previousId = pageSourceId();
-      const nextVersion = {
+      const previousVersion = {
         fileName: pageSource.fileName,
         versionNo: pageSource.versionNo || 1,
         importedAt: pageSource.importedAt || '',
@@ -379,24 +552,25 @@ window.SampleData = (() => {
         workbook: clone(pageSource.workbook),
         isCurrent: false
       };
-      pageSource.versions = [...(pageSource.versions || []), nextVersion].slice(-12);
-      const sheet = pageSource.workbook.sheets[sheetIndex];
-      Object.entries(changes).forEach(([column, value]) => { sheet.matrix[rowIndex][Number(column)] = value; });
-      pageSource.updatedAt = new Date().toISOString();
+      pageSource.versions = [...(pageSource.versions || []), previousVersion].slice(-12);
+      sheet.matrix.push(values);
+      if (!Array.isArray(sheet.cellMeta)) sheet.cellMeta = [];
+      sheet.cellMeta.push(values.map(() => null));
+      sheet.endRow = Number(sheet.startRow || 0) + sheet.matrix.length - 1;
       pageSource.versionNo = (Number(pageSource.versionNo) || 1) + 1;
+      pageSource.updatedAt = new Date().toISOString();
       pageSource.editCounter = 0;
       pageSource.unsaved = false;
       const nextId = pageSourceId();
       if (selection.sourceId === previousId) selection.sourceId = nextId;
-      selection.combineSourceIds = selection.combineSourceIds.map(id => id === previousId ? nextId : id);
+      selection.combineSourceIds = selection.combineSourceIds.map(sourceId => sourceId === previousId ? nextId : sourceId);
       await AOIDB.put('settings', { key: PAGE_SOURCE_KEY, value: pageSource });
       await persistSelection();
-      dispatchChange('page-row-edited');
-      return;
+    } else {
+      await AppState.appendRow(sheetIndex, values);
     }
-    if (!source.editable) throw new Error('Only the active, unarchived workbook can be edited here.');
-    await AppState.updateRow(sheetIndex, rowIndex, changes);
-    dispatchChange('row-edited');
+    dispatchChange('row-added');
+    return rowIndex;
   }
 
   async function getWorkbookForSource(id) {
@@ -439,7 +613,7 @@ window.SampleData = (() => {
       if (AGGREGATE_ISSUE_CODES.has(issue.code)) {
         existing.detail = issue.code === 'unmatched-row'
           ? `${existing.count} rows in ${issue.fileName || 'the source'} have no usable Document No., Article, or Style-and-Size join key and were retained as distinct records.`
-          : `${existing.count} ${issue.code === 'duplicate-key' ? 'duplicate request keys were merged' : issue.code === 'cross-source-duplicate' ? 'request keys appear in multiple sources; newest records are shown and alternatives retained' : 'conflicting source values were found'}.`;
+          : `${existing.count} ${issue.code === 'duplicate-key' ? 'duplicate request keys were merged' : issue.code === 'cross-source-duplicate' ? 'duplicate request keys across files were removed from the table; the primary file copy is shown and alternatives retained' : 'conflicting source values were found'}.`;
       }
       return;
     }
@@ -554,37 +728,68 @@ window.SampleData = (() => {
     return [...merged.values()];
   }
 
-  function compareRecency(left, right) {
-    const leftTime = Date.parse(left.versionAt || left.importedAt || '') || 0;
-    const rightTime = Date.parse(right.versionAt || right.importedAt || '') || 0;
-    return rightTime - leftTime || String(right.versionNo || '').localeCompare(String(left.versionNo || ''), undefined, { numeric: true });
+  function identityValue(value) {
+    const text = String(value ?? '').trim();
+    return !text || text === '—' || text === '#N/A' ? '' : NORMALIZE(text);
   }
 
-  function combineRecords(sources, issues) {
-    const deduped = new Map();
-    const sorted = [...sources].sort((a, b) => compareRecency(a, b));
-    sorted.forEach(record => {
-      const existing = deduped.get(record.key);
-      if (!existing) {
-        deduped.set(record.key, { ...record, alternateSources: [] });
+  function requestIdentity(record) {
+    const values = record.values || {};
+    const documentNo = identityValue(values.documentNo);
+    if (documentNo) return { key: `document:${documentNo}`, fields: ['style', 'article', 'size'] };
+    const article = identityValue(values.article);
+    if (article) return { key: `article:${article}`, fields: ['style', 'size'] };
+    const style = identityValue(values.style);
+    const size = identityValue(values.size);
+    return style && size ? { key: `style-size:${style}|${size}`, fields: [] } : null;
+  }
+
+  function hasCompatibleIdentity(left, right, fields) {
+    return fields.every(field => {
+      const leftValue = identityValue(left.values?.[field]);
+      const rightValue = identityValue(right.values?.[field]);
+      return !leftValue || !rightValue || leftValue === rightValue;
+    });
+  }
+
+  function deduplicateRequestRecords(records, issues) {
+    const candidatesByIdentity = new Map();
+    const result = [];
+    records.forEach(record => {
+      const identity = requestIdentity(record);
+      if (!identity) {
+        result.push(record);
         return;
       }
-      const newest = compareRecency(record, existing) <= 0 ? record : existing;
-      const older = newest === record ? existing : record;
-      newest.alternateSources = [...(newest.alternateSources || []), older, ...(older.alternateSources || [])];
-      deduped.set(record.key, newest);
-      addIssue(issues, { code: 'cross-source-duplicate', sourceId: newest.sourceId, detail: `Request key ${record.key} appears in multiple selected sources; the newest version is displayed and alternatives are retained for comparison.` });
+      const candidate = { ...record, alternateSources: [...(record.alternateSources || [])] };
+      const candidates = candidatesByIdentity.get(identity.key) || [];
+      const existing = candidates.find(item => hasCompatibleIdentity(item, candidate, identity.fields));
+      if (!existing) {
+        candidates.push(candidate);
+        candidatesByIdentity.set(identity.key, candidates);
+        result.push(candidate);
+        return;
+      }
+      const crossSource = existing.sourceId !== record.sourceId;
+      addIssue(issues, {
+        code: crossSource ? 'cross-source-duplicate' : 'duplicate-key',
+        sourceId: record.sourceId,
+        fileName: record.fileName,
+        detail: `${record.fileName}: duplicate request key ${record.key} was found ${crossSource ? 'in another file' : 'again'}.`
+      });
+      existing.alternateSources.push(candidate);
     });
-    return [...deduped.values()];
+    return result;
   }
 
   function makeGroups(records) {
     const groups = new Map();
     records.forEach(record => {
       const style = record.values.style;
-      const groupKey = style === '—' ? `missing:${record.id}` : NORMALIZE(style);
+      const styleKey = style === '—' ? `missing:${record.id}` : NORMALIZE(style);
+      const groupKey = `${record.sourceId}|${styleKey}`;
       if (!groups.has(groupKey)) {
-        groups.set(groupKey, { id: groupKey, style: style === '—' ? '—' : style, records: [], articleNumbers: new Set(), sourceNames: new Set(), statuses: new Set(), seasons: new Set() });
+        groups.set(groupKey, { id: groupKey, style: style === '—' ? '—' : style, sourceOrder: record.sourceOrder, records: [], articleNumbers: new Set(), sourceNames: new Set(), statuses: new Set(), seasons: new Set() });
       }
       const group = groups.get(groupKey);
       group.records.push(record);
@@ -593,12 +798,32 @@ window.SampleData = (() => {
       if (record.values.status !== '—') group.statuses.add(record.values.status);
       if (record.values.season !== '—') group.seasons.add(record.values.season);
     });
-    return [...groups.values()].map(group => ({
+    const grouped = [...groups.values()].map(group => ({
       ...group,
+      sourceFirstRow: Math.min(...group.records.flatMap(record =>
+        (record.sourceRows?.length ? record.sourceRows : [record]).map(row => Number(row.sourceRow) || 0)
+      )),
+      sourceLastRow: Math.max(...group.records.flatMap(record =>
+        (record.sourceRows?.length ? record.sourceRows : [record]).map(row => Number(row.sourceRow) || 0)
+      )),
       articleNumbers: [...group.articleNumbers],
       sourceNames: [...group.sourceNames],
       statuses: [...group.statuses],
       seasons: [...group.seasons]
+    }));
+    const firstGroupBySource = new Map();
+    const lastGroupBySource = new Map();
+    grouped.forEach(group => {
+      const sourceId = group.records[0]?.sourceId;
+      const first = firstGroupBySource.get(sourceId);
+      if (!first || group.sourceFirstRow < first.sourceFirstRow) firstGroupBySource.set(sourceId, group);
+      const current = lastGroupBySource.get(sourceId);
+      if (!current || group.sourceLastRow > current.sourceLastRow) lastGroupBySource.set(sourceId, group);
+    });
+    return grouped.map(group => ({
+      ...group,
+      isFirstInSource: firstGroupBySource.get(group.records[0]?.sourceId) === group,
+      isLastInSource: lastGroupBySource.get(group.records[0]?.sourceId) === group
     }));
   }
 
@@ -662,7 +887,9 @@ window.SampleData = (() => {
       const { key, ...plainIssue } = issue;
       addIssue(issues, plainIssue);
     }));
-    let records = combineRecords(parsedSources.flatMap(item => item.records), issues);
+    const records = deduplicateRequestRecords(parsedSources.flatMap((item, sourceOrder) =>
+      item.records.map(record => ({ ...record, sourceOrder }))
+    ), issues);
     const sourceRows = parsedSources.reduce((sum, item) => sum + item.sourceRows, 0);
     const roomItems = makeGroups(records);
     const statusMap = new Map();
@@ -847,8 +1074,10 @@ window.SampleData = (() => {
     importPageWorkbook,
     clearPageWorkbook,
     getRequestSource,
+    getRequestSources,
     getWorkbookForSource,
     updateSourceRow,
+    appendSourceRow,
     getDataset,
     getRequests,
     getRoomItems,

@@ -10,7 +10,7 @@ window.ImportWizard=(()=>{
 
   function render(){
     const app=document.getElementById('app');
-    app.innerHTML=`<div class="page-heading"><div><p class="eyebrow">WORKBOOK DATA</p><h1>Import files</h1><p class="page-subtitle">Import multiple Excel or CSV workbooks independently. Existing files are never silently overwritten.</p></div></div>
+    app.innerHTML=`<div class="page-heading"><div><p class="eyebrow">WORKBOOK DATA</p><h1>Import files</h1><p class="page-subtitle">Import multiple Excel or CSV workbooks independently. Existing files are never silently overwritten.</p><span class="file-category-badge file-category-csi">CSI files</span></div></div>
     <div class="card wizard"><aside class="step-list"><div class="step ${step===1?'active':''}">1. Upload</div><div class="step ${step===2?'active':''}">2. Review</div><div class="step ${step===3?'active':''}">3. Confirm</div></aside><section id="wizardBody" class="p-5"></section></div>`;
     if(step===1)renderUpload();
     if(step===2)renderReview();
@@ -34,7 +34,7 @@ window.ImportWizard=(()=>{
   }
 
   function renderQueue(){
-    return `<div class="import-queue-list">${queue.map(job=>`<article class="import-queue-item"><div class="import-queue-head"><strong title="${esc(job.file.name)}">${esc(job.file.name)}</strong><span class="import-status-chip status-${job.status.toLowerCase()}">${esc(job.status)}</span></div><progress max="100" value="${job.progress}" aria-label="Import progress for ${esc(job.file.name)}"></progress>${job.error?`<p class="login-error" role="alert">${esc(job.error)}</p>`:''}${job.workbook?`<p>${job.workbook.sheets.map(sheet=>`${esc(sheet.name)}: ${sheet.rowCount} rows`).join(' · ')}</p><small class="import-queue-validation">${job.validation.errors} errors · ${job.validation.warnings} warnings · ${job.validation.duplicates} possible duplicates</small>`:''}</article>`).join('')}</div>`;
+    return `<div class="import-queue-list">${queue.map(job=>`<article class="import-queue-item"><div class="import-queue-head"><strong title="${esc(job.file.name)}">${esc(job.file.name)}</strong><span class="file-category-badge file-category-csi">CSI files</span><span class="import-status-chip status-${job.status.toLowerCase()}">${esc(job.status)}</span></div><progress max="100" value="${job.progress}" aria-label="Import progress for ${esc(job.file.name)}"></progress>${job.error?`<p class="login-error" role="alert">${esc(job.error)}</p>`:''}${job.workbook?`<p>${job.workbook.sheets.map(sheet=>`${esc(sheet.name)}: ${sheet.rowCount} rows`).join(' · ')}</p><small class="import-queue-validation">${job.validation.errors} errors · ${job.validation.warnings} warnings · ${job.validation.duplicates} possible duplicates</small>`:''}</article>`).join('')}</div>`;
   }
 
   async function addFiles(fileList){
@@ -369,13 +369,13 @@ window.ImportWizard=(()=>{
           const base=job.targetVersion?.data;
           if(!base)throw new Error('The file version used for this preview is no longer available.');
           const merged=applyDiff(base,job.workbook,selectedDiff);
-          const updated=await AppState.updateFromWorkbook(target.id,merged,{sizeBytes:job.file.size,note:'Updated from Excel'});
+          const updated=await AppState.updateFromWorkbook(target.id,merged,{sizeBytes:job.file.size,note:'Updated from Excel',importCategory:'CSI'});
           imported.push(updated.file);
         }else if(job.mode==='new'){
           const currentFiles=await AppState.listFiles();
           const name=ensureUniqueName(job.name||baseName(job.file.name),currentFiles);
           const created=await AppState.createFile(job.workbook,{
-            name,originalFileName:job.file.name,sizeBytes:job.file.size,open:false,allowDuplicate:false
+            name,originalFileName:job.file.name,sizeBytes:job.file.size,open:false,allowDuplicate:false,importCategory:'CSI'
           });
           imported.push(created);
         }else{
