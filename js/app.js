@@ -5,6 +5,7 @@ window.App=(()=>{
     requests:{title:'Imported File',render:()=>SheetTable.render('requests')},
     'sample-requests':{title:'Sample Request Management',render:()=>SampleRequests.render()},
     monitoring:{title:'Sample Room Monitoring',render:()=>SampleRoomMonitoring.render()},
+    notifications:{title:'Notifications',render:()=>Notifications.render(),permission:'notifications'},
     files:{title:'Files',render:()=>FilesView.render()},
     activity:{title:'Recent Activity',render:()=>FilesView.renderRecentActivity()},
     import:{title:'Import workbook',render:()=>ImportWizard.render(),permission:'editor'},
@@ -44,15 +45,19 @@ window.App=(()=>{
   }
   function navigate(next){
     if(!routes[next])return;
+    const role=AppState.currentUser?.role;
+    const departmentRole=AppState.isDepartmentRole(role);
+    if(departmentRole&&!['monitoring','notifications'].includes(next))next='monitoring';
     route=next;
     if(next==='users'&&window.location.hash!=='#users')window.history.replaceState(null,'',`${window.location.pathname}${window.location.search}#users`);
     else if(next!=='users'&&window.location.hash==='#users')window.history.replaceState(null,'',`${window.location.pathname}${window.location.search}`);
     document.querySelectorAll('.nav-item').forEach(button=>button.classList.toggle('active',button.dataset.route===next));
     document.getElementById('breadcrumbs').textContent=`AOI Materials  /  ${routes[next].title}`;
-    const role=AppState.currentUser?.role;
     const permission=routes[next].permission;
     if(permission==='admin'&&role!=='admin'){
       document.getElementById('app').innerHTML='<section class="card access-denied" role="alert"><h1>Access denied</h1><p>Only Admin users can manage accounts.</p></section>';
+    }else if(permission==='notifications'&&role!=='admin'&&!departmentRole){
+      document.getElementById('app').innerHTML='<section class="card access-denied" role="alert"><h1>Access denied</h1><p>Admin or department permissions are required to view notifications.</p></section>';
     }else if(permission==='editor'&&!AppState.canEdit(role)){
       document.getElementById('app').innerHTML='<section class="card access-denied" role="alert"><h1>Access denied</h1><p>Editor permissions are required for this action.</p></section>';
     }else routes[next].render();
@@ -64,7 +69,16 @@ window.App=(()=>{
     const user=AppState.currentUser;
     const admin=user?.role==='admin';
     const editor=AppState.canEdit(user?.role);
-    document.getElementById('usersNav').hidden=!admin;
+    const departmentRole=AppState.isDepartmentRole(user?.role);
+    document.querySelectorAll('#navList .nav-item').forEach(button=>{
+      button.hidden=button.dataset.route==='notifications'
+        ? !(admin||departmentRole)
+        : button.dataset.route==='users'
+          ? !admin
+          : departmentRole&&button.dataset.route!=='monitoring';
+    });
+    document.querySelectorAll('#navList .nav-divider').forEach(divider=>{divider.hidden=departmentRole});
+    document.querySelector('.search-wrap').hidden=departmentRole;
     document.getElementById('profileName').textContent=user?.fullName||'Signed out';
     document.getElementById('profileRole').textContent=user?AppState.roleName(user.role):'';
     document.querySelector('.profile-avatar').textContent=user?.fullName?.trim().split(/\s+/).slice(0,2).map(part=>part[0]).join('').toLocaleUpperCase()||'?';
@@ -73,6 +87,26 @@ window.App=(()=>{
     document.getElementById('topImport').hidden=!editor;
     document.getElementById('saveWorkbook').hidden=!editor||!AppState.dirty;
     document.getElementById('discardWorkbook').hidden=!editor||!AppState.dirty;
+    updateNotificationBadge();
+  }
+  async function updateNotificationBadge(){
+    const button=document.getElementById('notificationsNav');
+    const badge=document.getElementById('notificationsBadge');
+    const user=AppState.currentUser;
+    if(!user||(user.role!=='admin'&&!AppState.isDepartmentRole(user.role))){
+      badge.hidden=true;
+      button.setAttribute('aria-label','Notifications');
+      button.dataset.tooltip='Notifications';
+      return;
+    }
+    try{
+      const count=await AppState.getUnreadNotificationCount();
+      if(AppState.currentUser?.id!==user.id)return;
+      badge.textContent=count>99?'99+':String(count);
+      badge.hidden=count===0;
+      button.setAttribute('aria-label',count?`Notifications, ${count} unread`:'Notifications');
+      button.dataset.tooltip=count?`Notifications (${count} unread)`:'Notifications';
+    }catch(error){if(AppState.currentUser?.id===user.id)toast(`Could not refresh notification count: ${error.message}`,'error')}
   }
   function updateCreateButton(){
     const create=document.getElementById('createRecord');
@@ -258,6 +292,14 @@ window.App=(()=>{
     updateAppChrome().catch(error=>toast(`Could not refresh file status: ${error.message}`,'error'));
     if(route==='files')FilesView.render();
     if(route==='activity')FilesView.renderRecentActivity();
+  });
+  window.addEventListener('notifications:changed',()=>{
+    updateNotificationBadge();
+    if(route==='notifications')Notifications.render();
+  });
+  window.addEventListener('focus',updateNotificationBadge);
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden)updateNotificationBadge();
   });
   window.addEventListener('hashchange',()=>{
     if(window.location.hash==='#users'&&route!=='users')navigate('users');

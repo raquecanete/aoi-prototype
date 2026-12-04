@@ -40,7 +40,8 @@ window.DemoLogin=(()=>{
   function showApp(){
     hideAll();
     appShell.hidden=false;
-    if(window.location.hash==='#users')App.navigate('users');
+    if(AppState.isDepartmentRole(AppState.currentUser?.role))App.navigate('monitoring');
+    else if(window.location.hash==='#users')App.navigate('users');
   }
   function showPasswordChange(user){
     hideAll();

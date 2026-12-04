@@ -2,14 +2,15 @@
   'use strict';
 
   var DB_NAME = 'aoi-workbook-library';
-  var DB_VERSION = 2;
+  var DB_VERSION = 3;
   var STORE_KEYS = {
     files: 'id',
     versions: 'id',
     drafts: 'fileId',
     settings: 'key',
     users: 'id',
-    auditLog: 'id'
+    auditLog: 'id',
+    notifications: 'id'
   };
   var storeNames = Object.keys(STORE_KEYS);
   var cache = {};
@@ -173,6 +174,15 @@
       }
       if (!db.objectStoreNames.contains('auditLog')) {
         db.createObjectStore('auditLog', { keyPath: 'id' });
+      }
+      var notifications;
+      if (!db.objectStoreNames.contains('notifications')) {
+        notifications = db.createObjectStore('notifications', { keyPath: 'id' });
+      } else {
+        notifications = event.target.transaction.objectStore('notifications');
+      }
+      if (!notifications.indexNames.contains('recipientId')) {
+        notifications.createIndex('recipientId', 'recipientId', { unique: false });
       }
     };
 

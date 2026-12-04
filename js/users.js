@@ -1,8 +1,8 @@
 window.UserManagement=(()=>{
   const app=()=>document.getElementById('app');
   const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char]));
-  const roles={admin:'Admin',marker:'Marker',cutting:'Cutting',embellishment:'Embellishment',sewing:'Sewing',cft:'CFT',editor:'Editor (legacy)',viewer:'Viewer (legacy)'};
-  const assignableRoles=['admin','marker','cutting','embellishment','sewing','cft'];
+  const roles={admin:'Admin',marker:'Marker',cutting:'Cutting',embellishment:'Embellishment',sewing:'Sewing',washing:'Washing',cft:'CFT',editor:'Editor (legacy)',viewer:'Viewer (legacy)'};
+  const assignableRoles=['admin','marker','cutting','embellishment','sewing','washing','cft'];
   const state={users:[],query:'',role:'all',status:'all',sort:'fullName',direction:1,page:1,pageSize:10,selected:new Set(),highlighted:null,dialogTrigger:null};
   const roleOptions=(currentRole=null,includeLegacy=false)=>Object.entries(roles)
     .filter(([value])=>assignableRoles.includes(value)||includeLegacy||value===currentRole)
@@ -54,7 +54,7 @@ window.UserManagement=(()=>{
     const allSelected=pageUsers.length>0&&pageUsers.every(user=>state.selected.has(user.id));
     app().innerHTML=`<header class="page-heading users-page-heading"><div><p class="eyebrow">ACCOUNT ADMINISTRATION</p><h1>User Management</h1><p class="page-subtitle">Create and manage workspace accounts, roles, and access.</p></div><button id="createUserButton" class="primary-btn">＋ Create user</button></header>
       <div class="user-kpi-grid" aria-label="User summary">
-        ${kpi('Total users',total)}${kpi('Active',active)}${kpi('Inactive',inactive)}${kpi('Admins',countRole('admin'))}${kpi('Marker',countRole('marker'))}${kpi('Cutting',countRole('cutting'))}${kpi('Embellishment',countRole('embellishment'))}${kpi('Sewing',countRole('sewing'))}${kpi('CFT',countRole('cft'))}
+        ${kpi('Total users',total)}${kpi('Active',active)}${kpi('Inactive',inactive)}${kpi('Admins',countRole('admin'))}${kpi('Marker',countRole('marker'))}${kpi('Cutting',countRole('cutting'))}${kpi('Embellishment',countRole('embellishment'))}${kpi('Sewing',countRole('sewing'))}${kpi('Washing',countRole('washing'))}${kpi('CFT',countRole('cft'))}
       </div>
       <section class="card users-panel" aria-labelledby="usersTableHeading">
         <div class="users-toolbar"><div><h2 id="usersTableHeading">Users</h2><p>${users.length} matching ${users.length===1?'account':'accounts'}</p></div>
@@ -98,17 +98,22 @@ window.UserManagement=(()=>{
     return `<div class="users-empty"><span aria-hidden="true">♙</span><strong>${noAccounts?'No user accounts yet':'No users match these filters'}</strong><p>${noAccounts?'Create an account to give a teammate access.':'Try another search or filter.'}</p>${noAccounts?'<button type="button" class="primary-btn" id="emptyCreateUser">Create user</button>':''}</div>`;
   }
   function renderPermissions(){
+    const processRoles=[['marker','Marker'],['cutting','Cutting'],['embellishment','Embellishment'],['sewing','Sewing'],['washing','Washing'],['cft','CFT']];
+    const allRoles=['admin',...processRoles.map(([role])=>role)];
     const rows=[
-      ['View workbook data','yes','yes','yes','yes','yes','yes'],
-      ['Import and update workbooks','yes','yes','yes','yes','yes','yes'],
-      ['Edit rows and save versions','yes','yes','yes','yes','yes','yes'],
-      ['Export CSV','yes','yes','yes','yes','yes','yes'],
-      ['Delete files and restore versions','yes','no','no','no','no','no'],
-      ['Manage user accounts','yes','no','no','no','no','no']
+      ['View Sample Room Monitoring',allRoles],
+      ['Import and update workbooks',['admin','cft']],
+      ['Edit other workbook rows and save versions',['admin','cft']],
+      ['Edit RCV',['admin','marker']],
+      ['Edit DATE and PIC Cutting',['admin','cutting']],
+      ['Edit SEND PANEL, RCV PANEL, and SECONDARY PROCESS',['admin','embellishment']],
+      ['Edit LINE, NAME OPERATORS, START, and FINISH',['admin','sewing']],
+      ['Edit WASHING IN and WASHING OUT',['admin','washing']],
+      ['Export Sample Room Monitoring CSV',['admin','cft']],
+      ['Delete files, restore versions, and manage accounts',['admin']]
     ];
-    const mark=value=>value==='yes'?'<span class="permission-yes" aria-label="Allowed">✓</span>':'<span class="permission-no" aria-label="Not allowed">—</span>';
-    const processRoles=['Marker','Cutting','Embellishment','Sewing','CFT'];
-    return `<section class="card users-permissions"><div><h2>Permissions reference</h2><p>Each process role has Editor-level access. Admin retains full access.</p></div><div class="users-table-scroll"><table class="data-table permission-table"><thead><tr><th>Capability</th><th>Admin</th>${processRoles.map(role=>`<th>${role}</th>`).join('')}</tr></thead><tbody>${rows.map(([label,...values])=>`<tr><th scope="row">${esc(label)}</th>${values.map(value=>`<td>${mark(value)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`;
+    const mark=allowed=>allowed?'<span class="permission-yes" aria-label="Allowed">✓</span>':'<span class="permission-no" aria-label="Not allowed">—</span>';
+    return `<section class="card users-permissions"><div><h2>Permissions reference</h2><p>Department accounts can access only their Sample Room Monitoring dashboard and edit their assigned fields. Admin creates and manages accounts; CFT retains Editor-level access.</p></div><div class="users-table-scroll"><table class="data-table permission-table"><thead><tr><th>Capability</th><th>Admin</th>${processRoles.map(([,role])=>`<th>${role}</th>`).join('')}</tr></thead><tbody>${rows.map(([label,allowedRoles])=>`<tr><th scope="row">${esc(label)}</th>${allRoles.map(role=>`<td>${mark(allowedRoles.includes(role))}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`;
   }
   function bindPage(){
     document.getElementById('createUserButton').onclick=()=>openUserForm('create');
@@ -259,7 +264,15 @@ window.UserManagement=(()=>{
     const role=dialog.dialog.querySelector('#userRole');
     role.value=user?.role||'marker';
     const processDescription='Can import, edit, save, and update workbooks; cannot delete files or restore versions.';
-    const roleDescriptions={admin:'Full workspace access, including user and file management.',marker:processDescription,cutting:processDescription,embellishment:processDescription,sewing:processDescription,cft:processDescription,editor:'Legacy role: Editor-level access.',viewer:'Legacy role: view-only access.'};
+    const roleDescriptions={
+      admin:'Full workspace access, including user and file management.',
+      marker:'Can use the Marker Dashboard and edit only RCV. Admin creates and manages this account.',
+      cutting:'Can use the Cutting Dashboard and edit only DATE and PIC Cutting. Admin creates and manages this account.',
+      embellishment:'Can use the Embellishment Dashboard and edit only SEND PANEL, RCV PANEL, and SECONDARY PROCESS. Admin creates and manages this account.',
+      sewing:'Can use the Sewing Dashboard and edit only LINE, NAME OPERATORS, START, and FINISH. Admin creates and manages this account.',
+      washing:'Can use the Washing Dashboard and edit only WASHING IN and WASHING OUT. Admin creates and manages this account.',
+      cft:processDescription,editor:'Legacy role: Editor-level access.',viewer:'Legacy role: view-only access.'
+    };
     const updateRoleDescription=()=>{dialog.dialog.querySelector('#userRoleDescription').textContent=roleDescriptions[role.value]};
     role.addEventListener('change',updateRoleDescription);
     updateRoleDescription();
@@ -446,7 +459,7 @@ window.UserManagement=(()=>{
   }
   function openRoleForm(user){
     const processDescription='Import, edit, save, and update workbooks; cannot delete files or restore versions.';
-    const dialog=openDialog(`<div id="userDialogBackdrop" class="settings-backdrop user-dialog-backdrop"><section class="settings-dialog user-form-dialog" role="dialog" aria-modal="true" aria-labelledby="changeRoleTitle" tabindex="-1"><header class="settings-header"><div><p class="eyebrow">ACCOUNT ADMINISTRATION</p><h2 id="changeRoleTitle">Change role</h2></div><button class="icon-btn" type="button" data-dialog-close aria-label="Close dialog">×</button></header><form id="roleForm"><p>Change access for <strong>${esc(user.fullName)}</strong>.</p><label class="user-form-field"><span>Role</span><select id="changeRoleSelect" class="select">${roleOptions(user.role)}</select></label><div class="user-role-descriptions"><p><strong>Admin:</strong> Full access, including user and file management.</p><p><strong>Marker, Cutting, Embellishment, Sewing, CFT:</strong> ${processDescription}</p></div><div class="user-dialog-actions"><button type="button" class="select" data-dialog-close>Cancel</button><button type="submit" class="primary-btn">Save role</button></div></form></section></div>`);
+    const dialog=openDialog(`<div id="userDialogBackdrop" class="settings-backdrop user-dialog-backdrop"><section class="settings-dialog user-form-dialog" role="dialog" aria-modal="true" aria-labelledby="changeRoleTitle" tabindex="-1"><header class="settings-header"><div><p class="eyebrow">ACCOUNT ADMINISTRATION</p><h2 id="changeRoleTitle">Change role</h2></div><button class="icon-btn" type="button" data-dialog-close aria-label="Close dialog">×</button></header><form id="roleForm"><p>Change access for <strong>${esc(user.fullName)}</strong>.</p><label class="user-form-field"><span>Role</span><select id="changeRoleSelect" class="select">${roleOptions(user.role)}</select></label><div class="user-role-descriptions"><p><strong>Admin:</strong> Full access, including user and file management.</p><p><strong>Marker:</strong> View Sample Room Monitoring and edit only the RCV field.</p><p><strong>Cutting, Embellishment, Sewing, CFT:</strong> ${processDescription}</p></div><div class="user-dialog-actions"><button type="button" class="select" data-dialog-close>Cancel</button><button type="submit" class="primary-btn">Save role</button></div></form></section></div>`);
     const form=dialog.dialog.querySelector('#roleForm');
     form.querySelector('#changeRoleSelect').value=user.role;
     form.onsubmit=async event=>{

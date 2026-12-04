@@ -103,7 +103,8 @@
         <div class="nav-divider" role="separator" aria-orientation="horizontal"></div>
         <button data-route="files" class="nav-item" aria-label="Files" data-tooltip="Files"><span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label sidebar-label">Files</span></button>
         <div class="nav-divider" role="separator" aria-orientation="horizontal"></div>
-        <button data-route="activity" class="nav-item" aria-label="Recent Activity" data-tooltip="Recent Activity"><span class="nav-icon" aria-hidden="true">◷</span><span class="nav-label sidebar-label">Recent Activity</span></button>
+        <button id="notificationsNav" data-route="notifications" class="nav-item" aria-label="Notifications" data-tooltip="Notifications" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" focusable="false"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg></span><span class="nav-label sidebar-label">Notifications</span><span id="notificationsBadge" class="nav-badge" hidden></span></button>
+        <button data-route="activity" class="nav-item" aria-label="Recent Activity" data-tooltip="Recent Activity"><span class="nav-icon" aria-hidden="true">◷</span><span class="nav-label sidebar-label">Recent Activity</span><span class="nav-indicator" aria-hidden="true"></span></button>
         <button id="usersNav" data-route="users" class="nav-item" aria-label="Users" data-tooltip="Users" hidden><span class="nav-icon" aria-hidden="true">♙</span><span class="nav-label sidebar-label">Users</span></button>
       </nav>
       <div class="sidebar-footer">
@@ -182,6 +183,7 @@
   <script src="js/sheet-table.js"></script>
   <script src="js/sample-requests.js"></script>
   <script src="js/sample-room-monitoring.js"></script>
+  <script src="js/notifications.js"></script>
   <script src="js/export.js"></script>
   <script src="js/files.js"></script>
   <script src="js/app.js"></script>

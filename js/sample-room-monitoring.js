@@ -1,6 +1,13 @@
 window.SampleRoomMonitoring = (() => {
   const pageSizeOptions = [10, 25, 50];
   const mapping = window.SampleData.FIELD_MAPPING;
+  const departmentFields = {
+    Marker: 'RCV',
+    Cutting: 'DATE and PIC Cutting',
+    Embellishment: 'SEND PANEL, RCV PANEL, and SECONDARY PROCESS',
+    Sewing: 'LINE, NAME OPERATORS, START, and FINISH',
+    Washing: 'WASHING IN and WASHING OUT'
+  };
   const fields = Object.entries(mapping).filter(([label]) => label !== 'Due Date');
   const tableColumns = [
     { header: 'Minisheet', field: 'minisheet' },
@@ -41,9 +48,10 @@ window.SampleRoomMonitoring = (() => {
   const searchableFields = tableColumns
     .filter(column => column.field !== 'minisheet')
     .map(column => column.field);
-  const view = { query: '', status: '', sort: 'source', direction: 'asc', page: 0, pageSize: 25, scrollTop: 0, fullscreen: false };
+  const view = { query: '', status: '', markerQueue: 'all', sort: 'source', direction: 'asc', page: 0, pageSize: 25, scrollTop: 0, fullscreen: false, highlightGroupId: null };
   let renderId = 0;
   let pendingRecord = null;
+  let pendingHighlight = null;
   let lastDataset = null;
   let refreshTimer = null;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[char]));
@@ -87,8 +95,40 @@ window.SampleRoomMonitoring = (() => {
         view.direction = 'asc';
         view.page = 0;
       }
+      let highlightedGroupId = null;
+      if (pendingHighlight) {
+        const target = pendingHighlight;
+        pendingHighlight = null;
+        view.query = '';
+        view.status = '';
+        view.markerQueue = 'all';
+        view.sort = 'source';
+        view.direction = 'asc';
+        view.page = 0;
+        const item = await SampleData.getBySourceRow(target.sourceId, target.sheetIndex, target.rowIndex);
+        if (item) {
+          const groups = filteredGroups(dataset);
+          const targetIndex = groups.findIndex(group => group.id === item.id);
+          if (targetIndex >= 0) {
+            highlightedGroupId = item.id;
+            view.highlightGroupId = item.id;
+            view.page = Math.floor(targetIndex / view.pageSize);
+          } else {
+            App.toast('The updated row is not visible in Sample Room Monitoring.', 'error');
+          }
+        } else {
+          App.toast('The updated source row could not be found in Sample Room Monitoring.', 'error');
+        }
+      } else {
+        view.highlightGroupId = null;
+      }
       lastDataset = dataset;
       paint(app, dataset);
+      if (highlightedGroupId) {
+        const targetRow = [...app.querySelectorAll('[data-srm-group]')]
+          .find(row => row.dataset.srmGroup === highlightedGroupId);
+        targetRow?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
       if (pendingRecord) {
         const target = pendingRecord;
         pendingRecord = null;
@@ -106,8 +146,12 @@ window.SampleRoomMonitoring = (() => {
     const options = dataset.sources || [];
     const selected = dataset.selected;
     if (!options.length && !dataset.warning) {
+      const group = AppState.monitoringGroupForRole();
       const importAction = AppState.canEdit() ? '<button class="primary-btn" id="srm-import-empty" type="button">Import file</button>' : '';
-      app.innerHTML = `${heading()}<section class="card empty-export srm-empty"><strong>No Sample Request Management data yet</strong><span>Import a workbook in Sample Request Management to populate this read-only monitoring view.</span>${importAction}</section>`;
+      const message = group
+        ? `Ask an Admin to import a workbook to populate the ${esc(group)} Dashboard.`
+        : 'Import a workbook in Sample Request Management to populate this read-only monitoring view.';
+      app.innerHTML = `${heading()}<section class="card empty-export srm-empty"><strong>No Sample Request Management data yet</strong><span>${message}</span>${importAction}</section>`;
       app.querySelector('#srm-import-empty')?.addEventListener('click', openImport);
       return;
     }
@@ -117,15 +161,16 @@ window.SampleRoomMonitoring = (() => {
       ? `<span><strong>File</strong> ${esc(selected.fileName)}</span><span><strong>Version</strong> v${esc(selected.versionNo)}</span><span><strong>Imported</strong> ${esc(dateLabel(selected.importedAt))}</span><span><strong>Source rows</strong> ${selected.rowCount}</span><span><strong>Last updated</strong> ${esc(dateLabel(dataset.lastUpdatedAt || selected.lastUpdatedAt))}</span>${selected.unsaved ? '<span class="srm-unsaved-tag">Unsaved data</span>' : ''}`
       : '<span>No current source is selected.</span>';
     app.innerHTML = `${heading()}
+      ${AppState.currentUser?.role === 'marker' ? renderMarkerQueue(dataset) : ''}
       <section class="card srm-source-panel" aria-label="Sample Request Management data source">
         <div class="srm-source-controls">
           <label for="srm-source-select"><span class="srm-control-label">Data source</span><select id="srm-source-select" class="select" aria-label="Select Sample Request Management file or version">${dataset.selection?.sourceId && !options.some(source => source.id === dataset.selection.sourceId) ? `<option value="${esc(dataset.selection.sourceId)}" selected>Unavailable selected source</option>` : ''}${selectOptions}</select></label>
           <label class="srm-combine-toggle"><input id="srm-combine-toggle" type="checkbox" ${dataset.combined || (awaitSelectionCombine()) ? 'checked' : ''}><span>Combine all active files</span></label>
         </div>
         <div class="srm-source-meta">${sourceMeta}</div>
-        <p class="srm-readonly-note">${AppState.currentUser?.role === 'admin' ? 'Admin can edit linked source rows from each style.' : 'Sample Room Monitoring is read-only. Edit source data in Sample Request Management.'}</p>
+        <p class="srm-readonly-note">${monitoringEditNote()}</p>
       </section>
-      ${dataset.warning ? warningMarkup(dataset) : dataset.records?.length ? renderDashboard(dataset) : emptySourceMarkup(dataset)}
+      ${dataset.warning ? warningMarkup(dataset) : dataset.records?.length ? '' : emptySourceMarkup(dataset)}
       ${dataset.records?.length ? renderTable(dataset) : ''}
       <section class="card srm-data-quality-link"><span>Source rows: <strong>${dataset.sourceRows || 0}</strong> · Request records: <strong>${dataset.recordCount || 0}</strong> · Displayed styles: <strong>${dataset.displayedRows || 0}</strong></span></section>`;
     const sourceSelect = app.querySelector('#srm-source-select');
@@ -161,18 +206,47 @@ window.SampleRoomMonitoring = (() => {
     return Boolean(lastDataset?.selection?.combine);
   }
 
-  function heading() {
-    return `<div class="page-heading"><div><p class="eyebrow">SAMPLE WORKFLOW</p><h1>Sample Room Monitoring</h1><p class="page-subtitle">Monitor unique styles and all linked request records from Sample Request Management.</p></div><button class="select" id="srm-export" type="button" ${lastDataset?.records?.length ? '' : 'disabled'}>Export CSV</button></div>`;
+  function hasMarkerRcv(record) {
+    const value = String(record.values.marker ?? '').trim();
+    return Boolean(value && value !== '—' && value !== '#N/A');
   }
 
-  function renderDashboard(dataset) {
-    const articles = new Set(dataset.records.map(record => record.values.article).filter(value => value && value !== '—'));
-    return `<section class="srm-kpis" aria-label="Sample Room Monitoring summary">
-      <div class="card srm-kpi"><span>Total styles</span><strong>${dataset.roomItems.length}</strong></div>
-      <div class="card srm-kpi"><span>Request records</span><strong>${dataset.records.length}</strong></div>
-      <div class="card srm-kpi"><span>Article numbers</span><strong>${articles.size}</strong></div>
-      <div class="card srm-kpi"><span>Overdue</span><strong>${dataset.overdue.length}</strong></div>
+  function markerQueueFor(group) {
+    return group.records.every(hasMarkerRcv) ? 'received' : 'pending';
+  }
+
+  function renderMarkerQueue(dataset) {
+    const groups = dataset.roomItems || [];
+    const received = groups.filter(group => markerQueueFor(group) === 'received').length;
+    const pending = groups.length - received;
+    const queueCards = [
+      { key: 'all', label: 'All styles', value: groups.length, description: 'Every style in this source' },
+      { key: 'pending', label: 'Needs RCV', value: pending, description: 'Waiting for marker update' },
+      { key: 'received', label: 'RCV complete', value: received, description: 'All linked rows have RCV' }
+    ];
+    return `<section class="srm-marker-queue" aria-label="Marker RCV work queue">
+      <div class="srm-marker-queue-heading"><div><p class="eyebrow">MARKER WORK QUEUE</p><h2>RCV overview</h2></div><p>Select a queue to focus the table. Open a style to enter or update its RCV date.</p></div>
+      <div class="srm-marker-queue-cards">${queueCards.map(card => `<button class="srm-marker-queue-card ${view.markerQueue === card.key ? 'is-active' : ''}" type="button" data-marker-queue="${card.key}" aria-pressed="${view.markerQueue === card.key}" ${groups.length ? '' : 'disabled'}><span class="srm-marker-queue-label">${card.label}</span><strong>${card.value}</strong><span class="srm-marker-queue-description">${card.description}</span></button>`).join('')}</div>
     </section>`;
+  }
+
+  function heading() {
+    const role = AppState.currentUser?.role;
+    const group = AppState.monitoringGroupForRole(role);
+    const title = group ? `${group} Dashboard` : 'Sample Room Monitoring';
+    const subtitle = group
+      ? `View sample room progress and update only ${departmentFields[group]} in the ${group} group. Select a style to edit its linked request rows.`
+      : 'Monitor unique styles and all linked request records from Sample Request Management.';
+    const exportButton = group ? '' : `<button class="select" id="srm-export" type="button" ${lastDataset?.records?.length ? '' : 'disabled'}>Export CSV</button>`;
+    return `<div class="page-heading"><div><p class="eyebrow">SAMPLE WORKFLOW</p><h1>${title}</h1><p class="page-subtitle">${subtitle}</p></div>${exportButton}</div>`;
+  }
+
+  function monitoringEditNote() {
+    const role = AppState.currentUser?.role;
+    const group = AppState.monitoringGroupForRole(role);
+    if (role === 'admin') return 'Admin can edit linked source rows from each style.';
+    if (group) return `${AppState.roleName(role)} accounts can edit only ${departmentFields[group]} on current, unarchived Sample Room Monitoring rows.`;
+    return 'Sample Room Monitoring is read-only. Edit source data in Sample Request Management.';
   }
 
   function warningMarkup(dataset) {
@@ -181,6 +255,10 @@ window.SampleRoomMonitoring = (() => {
 
   function emptySourceMarkup(dataset) {
     if (!dataset.selected) {
+      const group = AppState.monitoringGroupForRole();
+      if (group) {
+        return `<section class="card empty-export srm-empty"><strong>No Sample Request Management data yet</strong><span>Ask an Admin to import a workbook to populate the ${esc(group)} Dashboard.</span></section>`;
+      }
       const importAction = AppState.canEdit() ? '<button class="primary-btn" id="srm-import-source" type="button">Import file</button>' : '';
       return `<section class="card empty-export srm-empty"><strong>No Sample Request Management data yet</strong><span>Import a workbook in Sample Request Management to populate this read-only monitoring view.</span>${importAction}</section>`;
     }
@@ -190,6 +268,7 @@ window.SampleRoomMonitoring = (() => {
   function filteredGroups(dataset) {
     const terms = normalize(view.query).split(/\s+/).filter(Boolean);
     const filtered = dataset.roomItems.filter(group => {
+      if (AppState.currentUser?.role === 'marker' && view.markerQueue !== 'all' && markerQueueFor(group) !== view.markerQueue) return false;
       if (view.status && !group.statuses.includes(view.status)) return false;
       if (!terms.length) return true;
       const searchable = normalize([
@@ -291,7 +370,8 @@ window.SampleRoomMonitoring = (() => {
     const documentColumnIndex = monitoringTableColumns.findIndex(column => column.field === 'documentNo');
     const body = visible.map(group => {
       const documentNumbers = uniqueDocumentNumbers(group);
-      const parentRow = `<tr class="srm-style-row ${group.isFirstInSource && group.sourceOrder > 0 ? 'srm-source-first-row' : ''} ${group.isLastInSource ? 'srm-source-last-row' : ''}" tabindex="0" data-srm-group="${esc(group.id)}" aria-label="Open style ${esc(group.style)} details${group.isFirstInSource && group.sourceOrder > 0 ? ', new file starts here' : ''}${group.isLastInSource ? ', last displayed row in this file' : ''}">${monitoringTableColumns.map(column => {
+      const notificationHighlight = view.highlightGroupId === group.id;
+      const parentRow = `<tr class="srm-style-row ${group.isFirstInSource && group.sourceOrder > 0 ? 'srm-source-first-row' : ''} ${group.isLastInSource ? 'srm-source-last-row' : ''} ${notificationHighlight ? 'srm-notification-target' : ''}" tabindex="0" data-srm-group="${esc(group.id)}" aria-label="Open style ${esc(group.style)} details${notificationHighlight ? ', updated by a user' : ''}${group.isFirstInSource && group.sourceOrder > 0 ? ', new file starts here' : ''}${group.isLastInSource ? ', last displayed row in this file' : ''}">${monitoringTableColumns.map(column => {
       if (column.field === 'style') {
         return `<td title="${esc(group.style)}"><button class="srm-style-link" type="button" data-srm-open="${esc(group.id)}">${esc(group.style)}</button></td>`;
       }
@@ -311,6 +391,10 @@ window.SampleRoomMonitoring = (() => {
       }
       const values = [...new Set(group.records.map(record => groupCellValue(record, column.field)).filter(value => value && value !== '—'))];
       const fullValue = values.join(' · ') || '—';
+      if (column.field === 'marker' && AppState.currentUser?.role === 'marker') {
+        const complete = markerQueueFor(group) === 'received';
+        return `<td class="srm-marker-cell" title="${esc(fullValue)}"><span class="srm-marker-value">${esc(fullValue)}</span><span class="srm-marker-state ${complete ? 'is-complete' : 'is-pending'}">${complete ? 'RCV entered' : 'Needs RCV'}</span><button class="srm-marker-edit" type="button" data-srm-marker-edit="${esc(group.id)}">${complete ? 'Update RCV' : 'Enter RCV'}</button></td>`;
+      }
       return `<td class="srm-clamp" title="${esc(fullValue)}">${esc(fullValue)}</td>`;
       }).join('')}</tr>`;
       const documentRows = documentNumbers.map(documentNo => {
@@ -335,7 +419,7 @@ window.SampleRoomMonitoring = (() => {
         <label><span>Status</span><select id="srm-status-filter" class="select"><option value="">All statuses</option>${statusOptions}</select></label>
         <div class="srm-table-actions"><button class="select srm-fullscreen-btn" type="button" id="srm-fullscreen">${view.fullscreen ? '<svg class="srm-fullscreen-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg><span>Exit full screen</span>' : '<svg class="srm-fullscreen-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg><span>Full screen</span>'}</button>${AppState.currentUser?.role === 'admin' && dataset.selected?.isCurrent && dataset.selected?.isActive && dataset.selected?.fileId === AppState.activeFileId ? '<button class="primary-btn" type="button" id="srm-add-row">＋ Add row</button>' : ''}</div>
       </div>
-      <div class="grid-scroll srm-table-scroll"><table class="data-table srm-table"><thead>${groupedHeaders()}<tr>${monitoringTableColumns.map(column => column.field === 'source' ? '<th scope="col" aria-label="Source file"></th>' : sortHeading(column.header, column.field)).join('')}</tr></thead><tbody>${body || `<tr><td class="sample-request-no-matches" colspan="${monitoringTableColumns.length}">No styles match the current search and filters.</td></tr>`}</tbody></table></div>
+      <div class="grid-scroll srm-table-scroll"><table class="data-table srm-table"><thead>${groupedHeaders()}<tr>${monitoringTableColumns.map(column => column.field === 'source' ? '<th scope="col" aria-label="Source file"></th>' : sortHeading(column.header, column.field)).join('')}</tr></thead><tbody>${body || `<tr><td class="sample-request-no-matches" colspan="${monitoringTableColumns.length}">${AppState.currentUser?.role === 'marker' && view.markerQueue !== 'all' ? `No styles ${view.markerQueue === 'pending' ? 'are waiting for RCV.' : 'have RCV entered for every linked row.'}` : 'No styles match the current search and filters.'}</td></tr>`}</tbody></table></div>
       <div class="srm-pagination"><span>Showing ${groups.length ? start + 1 : 0}–${Math.min(start + view.pageSize, groups.length)} of ${groups.length}</span><label>Rows per page <select id="srm-page-size" class="select">${pageSizeOptions.map(size => `<option value="${size}" ${view.pageSize === size ? 'selected' : ''}>${size}</option>`).join('')}</select></label><div><button class="select" id="srm-prev" type="button" ${view.page <= 0 ? 'disabled' : ''}>Previous</button><span>Page ${view.page + 1} of ${pageCount}</span><button class="select" id="srm-next" type="button" ${view.page >= pageCount - 1 ? 'disabled' : ''}>Next</button></div></div>
     </section>`;
   }
@@ -346,6 +430,18 @@ window.SampleRoomMonitoring = (() => {
       exportButton.disabled = !dataset.records?.length;
       exportButton.onclick = () => exportCsv(dataset);
     }
+    app.querySelectorAll('[data-marker-queue]').forEach(button => {
+      button.onclick = () => {
+        view.markerQueue = button.dataset.markerQueue;
+        view.page = 0;
+        app.querySelectorAll('[data-marker-queue]').forEach(card => {
+          const active = card.dataset.markerQueue === view.markerQueue;
+          card.classList.toggle('is-active', active);
+          card.setAttribute('aria-pressed', String(active));
+        });
+        rerenderTable(app, dataset, true);
+      };
+    });
   }
 
   function bindTable(app, dataset) {
@@ -373,6 +469,13 @@ window.SampleRoomMonitoring = (() => {
       button.onclick = event => {
         event.stopPropagation();
         const group = dataset.roomItems.find(item => item.id === button.dataset.srmOpen);
+        if (group) openDetails(group);
+      };
+    });
+    app.querySelectorAll('[data-srm-marker-edit]').forEach(button => {
+      button.onclick = event => {
+        event.stopPropagation();
+        const group = dataset.roomItems.find(item => item.id === button.dataset.srmMarkerEdit);
         if (group) openDetails(group);
       };
     });
@@ -579,13 +682,14 @@ window.SampleRoomMonitoring = (() => {
     return control.value;
   }
 
-  function recordCard(record, index, canEdit, workbookCache, editableSourceIds) {
+  function recordCard(record, index, role, workbookCache, editableSourceIds) {
     const sourceRows = record.sourceRows?.length ? [record.sourceRows[0]] : [record];
     const unsaved = record.unsaved ? '<span class="srm-unsaved-tag">Unsaved data</span>' : '';
     const rowCards = sourceRows.map(row => {
       const workbook = workbookCache.get(row.sourceId);
       const sheet = workbook?.sheets?.[row.sheetIndex];
-      const sourceLinks = `<button class="select srm-open-request" type="button" data-source-id="${esc(row.sourceId)}" data-sheet-index="${row.sheetIndex}" data-row-index="${row.rowIndex}">Open in Sample Request Management · ${esc(row.sheetName)} row ${esc(row.sourceRow)}</button>`;
+      const sourceLinks = AppState.isDepartmentRole(role) ? '' : `<button class="select srm-open-request" type="button" data-source-id="${esc(row.sourceId)}" data-sheet-index="${row.sheetIndex}" data-row-index="${row.rowIndex}">Open in Sample Request Management · ${esc(row.sheetName)} row ${esc(row.sourceRow)}</button>`;
+      let hasEditableFields = false;
       const entries = tableColumns.map(column => {
         const mapping = fields.find(([, entry]) => entry.field === column.field)?.[1];
         const columnIndex = sheet && mapping ? findSourceColumn(sheet, mapping) : -1;
@@ -601,7 +705,13 @@ window.SampleRoomMonitoring = (() => {
         const displayMarkup = image
           ? `<img class="srm-minisheet-preview" src="${esc(displayValue)}" alt="Minisheet">`
           : `<strong class="srm-clamp" title="${esc(displayValue)}">${esc(displayValue)}</strong>`;
-        const editable = canEdit && editableSourceIds.has(row.sourceId) && sheet && mapping && column.field !== 'balanceSewing';
+        const roleCanEditField = AppState.canEditMonitoringGroup(role, column.group);
+        const editable = roleCanEditField
+          && editableSourceIds.has(row.sourceId)
+          && sheet
+          && mapping
+          && column.field !== 'balanceSewing';
+        if (editable) hasEditableFields = true;
         const header = columnIndex >= 0 ? sheet.headers[columnIndex] : mapping?.columns[0] || column.header;
         const control = editable
           ? columnIndex >= 0
@@ -613,8 +723,8 @@ window.SampleRoomMonitoring = (() => {
           : `<div class="srm-detail-field"><span>${esc(column.header)}</span>${displayMarkup}</div>`;
       }).join('');
       const detailGrid = `<div class="srm-detail-grid">${entries}</div>`;
-      return canEdit && sheet
-        ? `<form class="srm-edit-record-form" data-source-id="${esc(row.sourceId)}" data-sheet-index="${row.sheetIndex}" data-row-index="${row.rowIndex}">${detailGrid}<div class="srm-record-actions"><button class="primary-btn" type="submit">Save row</button>${sourceLinks}</div></form>`
+      return hasEditableFields && sheet
+        ? `<form class="srm-edit-record-form" data-source-id="${esc(row.sourceId)}" data-sheet-index="${row.sheetIndex}" data-row-index="${row.rowIndex}">${detailGrid}<div class="srm-record-actions"><button class="primary-btn" type="submit">${role === 'marker' ? 'Save RCV' : AppState.isDepartmentRole(role) ? `Save ${esc(AppState.roleName(role))} fields` : 'Save row'}</button>${sourceLinks}</div></form>`
         : `<div class="srm-source-row-card">${detailGrid}<div class="srm-record-actions">${sourceLinks}</div></div>`;
     }).join('');
     return `<section class="srm-record-card"><div class="srm-record-heading"><div><h3>Request ${index + 1} · ${esc(record.fileName)}</h3><span>${esc(record.sheetName)} · row ${esc(record.sourceRow)} · v${esc(record.versionNo)} ${esc(dateLabel(record.versionAt))}</span></div>${unsaved}</div>${rowCards}</section>`;
@@ -760,9 +870,10 @@ window.SampleRoomMonitoring = (() => {
     }
     const sourceInfo = (lastDataset?.sources || []).find(source => source.id === group.records[0]?.sourceId)
       || lastDataset?.selected;
-    const canEdit = AppState.currentUser?.role === 'admin';
+    const role = AppState.currentUser?.role;
     const editableSourceIds = new Set((lastDataset?.sources || [])
-      .filter(source => source.isCurrent && source.status !== 'Archived')
+      .filter(source => source.isCurrent && source.status !== 'Archived'
+        && (!AppState.isDepartmentRole(role) || source.kind === 'page' || source.importCategory === 'MO'))
       .map(source => source.id));
     const workbookCache = new Map();
     const sourceIds = new Set();
@@ -775,7 +886,13 @@ window.SampleRoomMonitoring = (() => {
       App.toast(`Could not load the source row details: ${error.message}`, 'error');
       return;
     }
-    modal.innerHTML = `<section class="srm-details-dialog" role="dialog" aria-modal="true" aria-labelledby="srmDetailsTitle" tabindex="-1"><header class="srm-details-heading"><div><h2 id="srmDetailsTitle">Style ${esc(group.style)}</h2><span>${group.records.length} linked request ${group.records.length === 1 ? 'record' : 'records'} · ${esc(sourceInfo ? sourceLabel(sourceInfo) : 'Combined sources')}</span></div><button id="srmDetailsClose" class="icon-btn" type="button" aria-label="Close style details">×</button></header><div class="srm-details-body">${savedMessage ? `<div class="srm-save-feedback" role="status">${esc(savedMessage)}</div>` : ''}<p class="srm-readonly-note">${canEdit ? 'Admin can edit current, unarchived source rows. Archived and older versions are view-only.' : 'View only. Update source data in Sample Request Management.'}</p><div class="srm-article-summary"><strong>Article Numbers</strong><span>${esc(group.articleNumbers.join(', ') || '—')}</span></div>${group.records.map((record, index) => recordCard(record, index, canEdit, workbookCache, editableSourceIds)).join('')}${group.records.map(compareMarkup).join('')}</div></section>`;
+    const departmentGroup = AppState.monitoringGroupForRole(role);
+    const editNote = role === 'admin'
+      ? 'Admin can edit current, unarchived source rows. Archived and older versions are view-only.'
+      : departmentGroup
+        ? `${AppState.roleName(role)} accounts can edit only ${departmentFields[departmentGroup]} on current, unarchived Sample Room Monitoring rows.`
+        : 'View only. Update source data in Sample Request Management.';
+    modal.innerHTML = `<section class="srm-details-dialog" role="dialog" aria-modal="true" aria-labelledby="srmDetailsTitle" tabindex="-1"><header class="srm-details-heading"><div><h2 id="srmDetailsTitle">Style ${esc(group.style)}</h2><span>${group.records.length} linked request ${group.records.length === 1 ? 'record' : 'records'} · ${esc(sourceInfo ? sourceLabel(sourceInfo) : 'Combined sources')}</span></div><button id="srmDetailsClose" class="icon-btn" type="button" aria-label="Close style details">×</button></header><div class="srm-details-body">${savedMessage ? `<div class="srm-save-feedback" role="status">${esc(savedMessage)}</div>` : ''}<p class="srm-readonly-note">${editNote}</p><div class="srm-article-summary"><strong>Article Numbers</strong><span>${esc(group.articleNumbers.join(', ') || '—')}</span></div>${group.records.map((record, index) => recordCard(record, index, role, workbookCache, editableSourceIds)).join('')}${group.records.map(compareMarkup).join('')}</div></section>`;
     modal.classList.add('is-open');
     modal.setAttribute('aria-hidden', 'false');
     modal.onclick = event => { if (event.target === modal) closeDetailsModal(); };
@@ -798,7 +915,8 @@ window.SampleRoomMonitoring = (() => {
       form.onsubmit = async event => {
         event.preventDefault();
         try {
-          AppState.requireAdmin();
+          if (role === 'admin') AppState.requireAdmin();
+          else AppState.requireDepartment(role);
           const changes = {};
           const newColumns = {};
           form.querySelectorAll('[data-dirty="true"]').forEach(input => {
@@ -817,6 +935,16 @@ window.SampleRoomMonitoring = (() => {
             newColumns
           );
           const refreshed = await SampleData.getDataset();
+          lastDataset = refreshed;
+          const app = document.getElementById('app');
+          if (app) {
+            const queue = app.querySelector('.srm-marker-queue');
+            if (queue) {
+              queue.outerHTML = renderMarkerQueue(refreshed);
+              bindDashboard(app, refreshed);
+            }
+            rerenderTable(app, refreshed);
+          }
           const updatedGroup = refreshed.roomItems.find(item => item.id === group.id);
           App.toast('Source row saved and monitoring data updated.', 'success');
           if (updatedGroup) await openDetails(updatedGroup, 'Saved successfully. The monitoring row now shows the updated source values.');
@@ -865,16 +993,48 @@ window.SampleRoomMonitoring = (() => {
     }
   }
 
-  async function openFromRequest(sourceIdValue, sheetIndex, rowIndex) {
+  async function openFromRequest(sourceIdValue, sheetIndex, rowIndex, options = {}) {
     await SampleData.selectSource(sourceIdValue);
     const item = await SampleData.getBySourceRow(sourceIdValue, sheetIndex, rowIndex);
     if (!item) {
       App.toast('The source row is not present in the selected Sample Room Monitoring data.', 'error');
       return;
     }
-    pendingRecord = { sourceId: sourceIdValue, sheetIndex, rowIndex };
+    if (options.highlight) {
+      pendingRecord = null;
+      pendingHighlight = { sourceId: sourceIdValue, sheetIndex, rowIndex };
+    } else {
+      pendingHighlight = null;
+      pendingRecord = { sourceId: sourceIdValue, sheetIndex, rowIndex };
+    }
     Drawer.close();
     App.navigate('monitoring');
+  }
+
+  async function openFromNotification(notification) {
+    if (!notification) throw new Error('The notification details are unavailable.');
+    const file = notification.fileId
+      ? await AppState.getFile(notification.fileId)
+      : (await AppState.listFiles()).find(item => item.name === notification.fileName);
+    if (!file) throw new Error('The workbook for this update is no longer available.');
+    const source = (await SampleData.getSources()).find(item =>
+      item.fileId === file.id && item.isCurrent && item.isActive
+    );
+    if (!source) throw new Error('The workbook is not available in Sample Room Monitoring.');
+    const version = await AppState.getVersion(file.id, source.versionNo);
+    const sheets = version?.data?.sheets || [];
+    const sheetIndex = Number.isInteger(notification.sheetIndex)
+      ? notification.sheetIndex
+      : sheets.findIndex(sheet => sheet.name === notification.sheetName);
+    const sheet = sheets[sheetIndex];
+    if (!sheet) throw new Error('The worksheet for this update could not be found.');
+    const rowIndex = Number.isInteger(notification.rowIndex)
+      ? notification.rowIndex
+      : Number(notification.rowNumber) - 1 - Number(sheet.startRow || 0);
+    if (!Number.isInteger(rowIndex) || rowIndex < 0 || !Array.isArray(sheet.matrix?.[rowIndex])) {
+      throw new Error('The updated row could not be found in the current workbook version.');
+    }
+    await openFromRequest(source.id, sheetIndex, rowIndex, { highlight: true });
   }
 
   window.addEventListener('srm:data-changed', () => {
@@ -897,5 +1057,5 @@ window.SampleRoomMonitoring = (() => {
     }
   });
 
-  return { render, search, openFromRequest };
+  return { render, search, openFromRequest, openFromNotification };
 })();

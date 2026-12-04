@@ -370,14 +370,14 @@ window.ImportWizard=(()=>{
           if(!base)throw new Error('The file version used for this preview is no longer available.');
           const merged=applyDiff(base,job.workbook,selectedDiff);
           const updated=await AppState.updateFromWorkbook(target.id,merged,{sizeBytes:job.file.size,note:'Updated from Excel',importCategory:'CSI'});
-          imported.push(updated.file);
+          imported.push({file:updated.file,action:'updated'});
         }else if(job.mode==='new'){
           const currentFiles=await AppState.listFiles();
           const name=ensureUniqueName(job.name||baseName(job.file.name),currentFiles);
           const created=await AppState.createFile(job.workbook,{
             name,originalFileName:job.file.name,sizeBytes:job.file.size,open:false,allowDuplicate:false,importCategory:'CSI'
           });
-          imported.push(created);
+          imported.push({file:created,action:'imported'});
         }else{
           job.status='Skipped';
           job.progress=100;
@@ -399,6 +399,14 @@ window.ImportWizard=(()=>{
     step=2;
     render();
     if(imported.length)App.toast(`Imported ${imported.length} file${imported.length===1?'':'s'}`);
+    if(AppState.currentUser?.role==='admin'&&imported.length){
+      const failures=[];
+      for(const item of imported){
+        try{await AppState.notifyDepartmentsOfImport(item.file,item.action)}
+        catch(error){failures.push(`${item.file.name}: ${error.message}`)}
+      }
+      if(failures.length)App.toast(`Import succeeded, but department notifications could not be saved: ${failures.join('; ')}`,'error');
+    }
     if(queue.some(job=>job.status==='Failed'))App.toast('One or more files failed. Review their individual error messages.','error');
     await App.updateAppChrome();
     updateTargetId=null;

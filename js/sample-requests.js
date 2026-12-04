@@ -66,7 +66,12 @@ window.SampleRequests=(()=>{
       try{
         const workbook=await ImportWizard.parseFile(await file.arrayBuffer(),file.name);
         if(!workbook.sheets?.length)throw new Error('The workbook contains no readable worksheets.');
-        await SampleData.importPageWorkbook(file.name,workbook);
+        const importedFile=await SampleData.importPageWorkbook(file.name,workbook);
+        let notificationError=null;
+        if(AppState.currentUser?.role==='admin'){
+          try{await AppState.notifyDepartmentsOfImport(importedFile,'imported')}
+          catch(error){notificationError=error.message}
+        }
         await render();
         const recordCount=document.getElementById('sample-request-count')?.textContent;
         const importStatus=document.querySelector('#sample-request-import-status');
@@ -75,6 +80,7 @@ window.SampleRequests=(()=>{
           ?`${file.name} imported to Files and loaded here: ${recordCount}.`
           :`${file.name} imported to Files. No rows matched the Sample Request Management columns.`;
         App.toast(`${file.name} imported to Files and loaded in Sample Request Management.`);
+        if(notificationError)App.toast(`Import succeeded, but department notifications could not be saved: ${notificationError}`,'error');
       }catch(error){
         status.classList.add('is-error');
         status.textContent=`Could not import ${file.name}: ${error.message}`;

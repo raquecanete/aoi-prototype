@@ -1,6 +1,14 @@
 window.AppState=(()=>{
-  const ROLE_NAMES={admin:'Admin',marker:'Marker',cutting:'Cutting',embellishment:'Embellishment',sewing:'Sewing',cft:'CFT',editor:'Editor (legacy)',viewer:'Viewer (legacy)'};
-  const EDITOR_ROLES=new Set(['admin','editor','marker','cutting','embellishment','sewing','cft']);
+  const ROLE_NAMES={admin:'Admin',marker:'Marker',cutting:'Cutting',embellishment:'Embellishment',sewing:'Sewing',washing:'Washing',cft:'CFT',editor:'Editor (legacy)',viewer:'Viewer (legacy)'};
+  const EDITOR_ROLES=new Set(['admin','editor','cft']);
+  const DEPARTMENT_ROLE_GROUPS={marker:'Marker',cutting:'Cutting',embellishment:'Embellishment',sewing:'Sewing',washing:'Washing'};
+  const DEPARTMENT_FIELD_HEADERS={
+    marker:['RCV','RCV Marker'],
+    cutting:['DATE','DATE Cutting','Date Cutting','Cutting Date','PIC Cutting','PIC Cutting Date'],
+    embellishment:['SEND PANEL','Send Panel','Send Panel Artwork','SEND Artwork PANEL','Send Panel ARTWORK','RCV PANEL','RCV Panel','Rcv Panel','Rcv Oanel Artwork','RCV Artwork PANEL','Secondary Process'],
+    sewing:['LINE','Line','NAME OPERATORS','Operators','Name Operators','START','Start Sewing','Start','FINISH','Finish Sewing','Finsih Sewing','Finish'],
+    washing:['WASHING IN','Washing In','Wash In','WASHING OUT','Washing Out','Wash Out']
+  };
   const fieldPlaceholders={
     gender:'dropdown male female',
     'pattern maker':'staff',
@@ -18,6 +26,12 @@ window.AppState=(()=>{
   let currentUser=null;
   let dirty=false;
   let draftTimer=null;
+  const notificationChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('aoi-workspace-notifications'):null;
+  notificationChannel?.addEventListener('message',event=>{
+    if(event.data?.type==='notifications-changed'){
+      window.dispatchEvent(new CustomEvent('notifications:changed'));
+    }
+  });
 
   function clone(value){
     return JSON.parse(JSON.stringify(value));
@@ -61,8 +75,40 @@ window.AppState=(()=>{
     if(!canEdit())throw new Error('Editor permissions are required for this action.');
   }
 
+  function requireMarker(){
+    if(currentUser?.role!=='marker')throw new Error('Marker permissions are required for this action.');
+  }
+
+  function requireDepartment(role=currentUser?.role){
+    if(!Object.prototype.hasOwnProperty.call(DEPARTMENT_ROLE_GROUPS,role)||currentUser?.role!==role){
+      throw new Error('This account does not have permission to edit these Sample Room Monitoring fields.');
+    }
+  }
+
+  function requireNotificationViewer(){
+    if(currentUser?.role!=='admin'&&!isDepartmentRole(currentUser?.role)){
+      throw new Error('Admin or department permissions are required for notifications.');
+    }
+  }
+
   function canEdit(role=currentUser?.role){
     return EDITOR_ROLES.has(role);
+  }
+
+  function monitoringGroupForRole(role=currentUser?.role){
+    return DEPARTMENT_ROLE_GROUPS[role]||'';
+  }
+
+  function isDepartmentRole(role=currentUser?.role){
+    return Object.prototype.hasOwnProperty.call(DEPARTMENT_ROLE_GROUPS,role);
+  }
+
+  function canEditMonitoringGroup(role,group){
+    return role==='admin'||monitoringGroupForRole(role)===group;
+  }
+
+  function normalizeMonitoringHeader(value){
+    return String(value??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
   }
 
   function roleName(role){
@@ -305,6 +351,10 @@ window.AppState=(()=>{
       }
     }
     await AOIDB.delete('users',userId);
+    const notifications=await AOIDB.getAll('notifications');
+    for(const notification of notifications){
+      if(notification.recipientId===userId)await AOIDB.delete('notifications',notification.id);
+    }
   }
 
   async function bulkUserAction(userIds,action){
@@ -368,6 +418,168 @@ window.AppState=(()=>{
     requireAdmin();
     const entries=await AOIDB.getAll('auditLog');
     return entries.filter(entry=>entry.actorId===userId||entry.targetUserId===userId).sort((a,b)=>b.at.localeCompare(a.at)).slice(0,10);
+  }
+
+  function emitNotificationsChanged(){
+    window.dispatchEvent(new CustomEvent('notifications:changed'));
+    notificationChannel?.postMessage({type:'notifications-changed'});
+  }
+
+  async function notifyDepartmentsOfImport(file,action='imported'){
+    requireAdmin();
+    if(!file?.id||!file.name)throw new Error('The imported workbook details are unavailable for department notifications.');
+    const departments=(await AOIDB.getAll('users')).filter(user=>isDepartmentRole(user.role)&&user.status==='Active');
+    const createdAt=new Date().toISOString();
+    await Promise.all(departments.map(user=>AOIDB.put('notifications',{
+      id:createId('notification'),
+      recipientId:user.id,
+      type:'file-imported',
+      title:action==='updated'?'Workbook updated':'New workbook imported',
+      fileId:file.id,
+      fileName:file.name,
+      versionNo:Number(file.currentVersion)||1,
+      createdBy:currentUser.id,
+      createdByName:currentUser.fullName,
+      createdByRole:roleName(currentUser.role),
+      createdAt,
+      readAt:null
+    })));
+    if(departments.length)emitNotificationsChanged();
+    return departments.length;
+  }
+
+  async function notifyMarkersOfImport(file,action='imported'){
+    return notifyDepartmentsOfImport(file,action);
+  }
+
+  async function notifyAdminsOfRowEdit(file,sheet,sheetIndex,rowIndex,changes,newColumns,markerOnly,auditId){
+    const admins=(await AOIDB.getAll('users')).filter(user=>user.role==='admin'&&user.status==='Active'&&user.id!==currentUser.id);
+    if(!admins.length)return 0;
+    const fieldNames=[
+      ...Object.keys(changes||{}).map(key=>sheet.headers[Number(key)]||`Column ${Number(key)+1}`),
+      ...Object.keys(newColumns||{})
+    ].map(value=>String(value).trim()).filter(Boolean);
+    const notification={
+      type:markerOnly?'rcv-edited':'row-edited',
+      title:markerOnly?'Marker updated RCV':isDepartmentRole(currentUser?.role)?`${roleName(currentUser.role)} user updated assigned fields`:'Row updated by another user',
+      fileId:file.id,
+      fileName:file.name,
+      versionNo:Number(file.currentVersion)||1,
+      sheetName:sheet.name,
+      sheetIndex,
+      rowIndex,
+      rowNumber:Number(sheet.startRow||0)+rowIndex+1,
+      fieldNames:[...new Set(fieldNames)],
+      createdBy:currentUser.id,
+      createdByName:currentUser.fullName,
+      createdByRole:roleName(currentUser.role),
+      departmentGroup:monitoringGroupForRole(currentUser.role)||'',
+      createdAt:new Date().toISOString(),
+      auditId,
+      readAt:null
+    };
+    await Promise.all(admins.map(admin=>AOIDB.put('notifications',{
+      ...notification,id:createId('notification'),recipientId:admin.id
+    })));
+    emitNotificationsChanged();
+    return admins.length;
+  }
+
+  async function listNotifications(){
+    requireNotificationViewer();
+    const userId=currentUser.id;
+    const userRole=currentUser.role;
+    const allNotifications=await AOIDB.getAll('notifications');
+    const notifications=allNotifications.filter(notification=>notification.recipientId===userId);
+    const recovered=[];
+    if(isDepartmentRole(userRole)){
+      const [files,users]=await Promise.all([AOIDB.getAll('files'),AOIDB.getAll('users')]);
+      const adminUsers=new Map(users.filter(user=>user.role==='admin').map(user=>[user.id,user]));
+      const existingImports=new Set(notifications.map(notification=>`${notification.fileId}:${notification.versionNo}`));
+      for(const file of files){
+        const importer=adminUsers.get(file.importedBy);
+        const key=`${file.id}:1`;
+        if(!importer||existingImports.has(key))continue;
+        recovered.push({
+          id:`notification:${userId}:${file.id}:v1`,
+          recipientId:userId,
+          type:'file-imported',
+          title:'New workbook imported',
+          fileId:file.id,
+          fileName:file.name,
+          versionNo:1,
+          createdBy:importer.id,
+          createdByName:importer.fullName,
+          createdAt:file.importedAt||file.lastModifiedAt||new Date().toISOString(),
+          readAt:null
+        });
+        existingImports.add(key);
+      }
+    }else if(userRole==='admin'){
+      const [auditSetting,users,files]=await Promise.all([
+        AOIDB.get('settings','audit'),
+        AOIDB.getAll('users'),
+        AOIDB.getAll('files')
+      ]);
+      const markers=new Map(users.filter(user=>user.role==='marker').map(user=>[user.id,user]));
+      const existingAuditIds=new Set(notifications.map(notification=>notification.auditId).filter(Boolean));
+      const auditEntries=Array.isArray(auditSetting?.value)?auditSetting.value:[];
+      for(const entry of auditEntries){
+        const marker=markers.get(entry.actorId);
+        const match=String(entry.details||'').match(/^(.*) · (.*) row (\d+)$/);
+        if(entry.action!=='Edited row'||!marker||existingAuditIds.has(entry.id)||!match)continue;
+        recovered.push({
+          id:`notification:${userId}:audit:${entry.id}`,
+          recipientId:userId,
+          type:'rcv-edited',
+          title:'Marker updated RCV',
+          fileId:files.find(file=>file.name===match[1])?.id,
+          fileName:match[1],
+          versionNo:'',
+          sheetName:match[2],
+          rowIndex:Number(match[3])-1,
+          rowNumber:Number(match[3]),
+          fieldNames:['RCV'],
+          createdBy:marker.id,
+          createdByName:marker.fullName||entry.user||'Marker',
+          createdAt:entry.at||new Date().toISOString(),
+          auditId:entry.id,
+          readAt:null
+        });
+        existingAuditIds.add(entry.id);
+      }
+    }
+    if(recovered.length)await Promise.all(recovered.map(notification=>AOIDB.put('notifications',notification)));
+    return [...notifications,...recovered].sort((left,right)=>right.createdAt.localeCompare(left.createdAt));
+  }
+
+  async function getUnreadNotificationCount(){
+    return (await listNotifications()).filter(notification=>!notification.readAt).length;
+  }
+
+  async function markNotificationRead(notificationId){
+    requireNotificationViewer();
+    const userId=currentUser.id;
+    const notification=await AOIDB.get('notifications',notificationId);
+    if(!notification||notification.recipientId!==userId)throw new Error('This notification is no longer available.');
+    if(notification.readAt)return notification;
+    const updated={...notification,readAt:new Date().toISOString()};
+    await AOIDB.put('notifications',updated);
+    emitNotificationsChanged();
+    return updated;
+  }
+
+  async function markAllNotificationsRead(){
+    requireNotificationViewer();
+    const userId=currentUser.id;
+    const notifications=await listNotifications();
+    if(currentUser?.id!==userId)throw new Error('Your session changed before notifications could be updated.');
+    const unread=notifications.filter(notification=>notification.recipientId===userId&&!notification.readAt);
+    if(!unread.length)return 0;
+    const readAt=new Date().toISOString();
+    await Promise.all(unread.map(notification=>AOIDB.put('notifications',{...notification,readAt})));
+    emitNotificationsChanged();
+    return unread.length;
   }
 
   function emitChange(){
@@ -465,12 +677,14 @@ window.AppState=(()=>{
   async function addAudit(action,details='',metadata={}){
     const current=await AOIDB.get('settings','audit');
     const entries=Array.isArray(current?.value)?current.value:[];
-    entries.unshift({
+    const entry={
       id:metadata.id||makeId(),user:currentUser?.fullName||currentUser?.name||'System',
       actorId:metadata.actorId||currentUser?.id||'system',targetUserId:metadata.targetUserId||null,
       targetUserName:metadata.targetUserName||null,action,details,at:new Date().toISOString()
-    });
+    };
+    entries.unshift(entry);
     await AOIDB.put('settings',{key:'audit',value:entries.slice(0,50)});
+    return entry;
   }
 
   async function listFiles(){
@@ -999,11 +1213,42 @@ window.AppState=(()=>{
     return data;
   }
 
-  async function updateRowInPlace(fileId,versionNo,sheetIndex,rowIndex,changes,newColumns={}){
-    requireEditor();
+  async function persistRowInPlace(fileId,versionNo,sheetIndex,rowIndex,changes,newColumns={}){
+    const role=currentUser?.role;
+    const group=monitoringGroupForRole(role);
+    const departmentEdit=Boolean(group);
+    const markerOnly=role==='marker';
+    if(departmentEdit)requireDepartment(role);
+    else requireEditor();
     const file=await getFile(fileId);
     if(!file||file.status==='Archived'||Number(file.currentVersion)!==Number(versionNo)){
       throw new Error('This source changed while you were editing. Reopen its current version and try again.');
+    }
+    if(departmentEdit&&file.importCategory!=='MO'){
+      throw new Error(`${roleName(role)} accounts can only edit assigned fields in Sample Room Monitoring sources.`);
+    }
+    const version=await getVersion(fileId,file.currentVersion);
+    if(!version)throw new Error('The current file version could not be loaded.');
+    if(departmentEdit){
+      const sheet=version.data?.sheets?.[sheetIndex];
+      if(!sheet)throw new Error('The selected source row is no longer available.');
+      const allowedHeaders=new Set((DEPARTMENT_FIELD_HEADERS[role]||[]).map(normalizeMonitoringHeader));
+      const columns=Object.entries(changes||{});
+      const newColumnsList=Object.entries(newColumns||{});
+      const onlyAllowedColumns=columns.every(([key,value])=>{
+        const index=Number(key);
+        return Number.isInteger(index)&&index>=0&&index<(sheet.headers?.length||0)
+          &&typeof value==='string'&&allowedHeaders.has(normalizeMonitoringHeader(sheet.headers[index]));
+      });
+      const onlyAllowedNewHeaders=newColumnsList.every(([header,value])=>
+        typeof value==='string'&&allowedHeaders.has(normalizeMonitoringHeader(header))
+      );
+      if((!columns.length&&!newColumnsList.length)||!onlyAllowedColumns||!onlyAllowedNewHeaders){
+        throw new Error(`${roleName(role)} accounts can only edit fields in the ${group} group.`);
+      }
+      if(!Number.isInteger(rowIndex)||rowIndex<=(Number.isInteger(sheet.headerRow)?sheet.headerRow:0)){
+        throw new Error(`${roleName(role)} accounts can only edit a data row, not a worksheet header.`);
+      }
     }
     if(activeFile?.id===fileId&&dirty){
       throw new Error('Save or discard unsaved changes before editing a row.');
@@ -1011,8 +1256,6 @@ window.AppState=(()=>{
     if(activeFile?.id!==fileId&&await AOIDB.get('drafts',fileId)){
       throw new Error('This file has an unsaved draft. Open it and save or discard the draft before editing a row.');
     }
-    const version=await getVersion(fileId,file.currentVersion);
-    if(!version)throw new Error('The current file version could not be loaded.');
     const workbook=clone(version.data);
     applyRowChanges(workbook,sheetIndex,rowIndex,changes,newColumns);
     const updatedVersion={...version,data:clone(workbook)};
@@ -1022,7 +1265,12 @@ window.AppState=(()=>{
     };
     await AOIDB.put('versions',updatedVersion);
     await AOIDB.put('files',updatedFile);
-    await addAudit('Edited row',`${file.name} · ${workbook.sheets[sheetIndex].name} row ${rowIndex+1}`);
+    const editAudit=await addAudit('Edited row',`${file.name} · ${workbook.sheets[sheetIndex].name} row ${rowIndex+1}`);
+    try{
+      await notifyAdminsOfRowEdit(updatedFile,workbook.sheets[sheetIndex],sheetIndex,rowIndex,changes,newColumns,markerOnly,editAudit.id);
+    }catch(error){
+      window.App?.toast(`Row edit saved, but Admin notifications could not be saved: ${error.message}`,'error');
+    }
     if(activeFile?.id===fileId){
       activeFile=updatedFile;
       activeVersion=updatedVersion;
@@ -1031,6 +1279,18 @@ window.AppState=(()=>{
     }
     emitChange();
     return {file:updatedFile,version:updatedVersion};
+  }
+
+  async function updateRowInPlace(fileId,versionNo,sheetIndex,rowIndex,changes,newColumns={}){
+    return persistRowInPlace(fileId,versionNo,sheetIndex,rowIndex,changes,newColumns);
+  }
+
+  async function updateMarkerRowInPlace(fileId,versionNo,sheetIndex,rowIndex,changes,newColumns,markerColumnIndexes,markerColumnHeaders){
+    return persistRowInPlace(fileId,versionNo,sheetIndex,rowIndex,changes,newColumns);
+  }
+
+  async function updateDepartmentRowInPlace(fileId,versionNo,sheetIndex,rowIndex,changes,newColumns={}){
+    return persistRowInPlace(fileId,versionNo,sheetIndex,rowIndex,changes,newColumns);
   }
 
   async function replaceWorkbook(workbook){
@@ -1054,10 +1314,11 @@ window.AppState=(()=>{
     get activeFileId(){return activeFile?.id||null},
     get dirty(){return dirty},
     get currentUser(){return currentUser},
-    ready,requireAdmin,requireEditor,canEdit,roleName,listFiles,getFile,getVersion,versionsFor,openFile,createFile,updateFile,updateFromWorkbook,
+    ready,requireAdmin,requireEditor,requireMarker,requireDepartment,canEdit,roleName,monitoringGroupForRole,isDepartmentRole,canEditMonitoringGroup,listFiles,getFile,getVersion,versionsFor,openFile,createFile,updateFile,updateFromWorkbook,
     saveActive,discardActive,restoreVersion,renameFile,duplicateFile,setPinned,setArchived,deleteFile,
     authenticate,resumeSession,signOut,changeOwnPassword,updateOwnProfile,listUsers,getUser,createUser,updateUser,
-    setUserStatus,changeUserRole,removeUser,bulkUserAction,resetUserPassword,getRecentUserActivity,getAudit,appendRow,updateRow,updateRowInPlace,replaceWorkbook,clearWorkbook,persistDraft,
+    setUserStatus,changeUserRole,removeUser,bulkUserAction,resetUserPassword,getRecentUserActivity,getAudit,appendRow,updateRow,updateRowInPlace,updateMarkerRowInPlace,updateDepartmentRowInPlace,replaceWorkbook,clearWorkbook,persistDraft,
+    notifyDepartmentsOfImport,notifyMarkersOfImport,listNotifications,getUnreadNotificationCount,markNotificationRead,markAllNotificationsRead,
     rowsFor,searchRows,preambleFor,columnIndex,displayCell,formatDateValue,calculateChangeSummary
   };
 })();

@@ -25,16 +25,16 @@ window.SampleData = (() => {
     'Tarikan MO': { field: 'tarikan', columns: ['Tarikan', 'Tarikan MO'], date: true },
     'Quantity': { field: 'quantity', columns: ['Qty MO', 'Quantity', 'QTY MO', 'QTY', 'Order Qty.', 'Order Qty'] },
     'PIC': { field: 'pic', columns: ['PIC', 'MD/PIC', 'CFT/PIC', 'MD'] },
-    'Marker': { field: 'marker', columns: ['RCV', 'RCV Marker'], date: true },
-    'Cutting Date': { field: 'cuttingDate', columns: ['DATE', 'DATE Cutting', 'Date Cutting', 'Cutting Date'], date: true },
-    'PIC Cutting': { field: 'picCutting', columns: ['PIC Cutting', 'PIC Cutting Date'] },
-    'Send Panel': { field: 'sendPanel', columns: ['SEND PANEL', 'Send Panel', 'Send Panel Artwork', 'SEND Artwork PANEL', 'Send Panel ARTWORK'], date: true },
-    'Receive Panel': { field: 'receivePanel', columns: ['RCV PANEL', 'RCV Panel', 'Rcv Panel', 'Rcv Oanel Artwork', 'RCV Artwork PANEL'], date: true },
-    'Secondary Process': { field: 'secondaryProcess', columns: ['Secondary Process'] },
-    'Line': { field: 'line', columns: ['LINE', 'Line'] },
-    'Name Operators': { field: 'operators', columns: ['NAME OPERATORS', 'Operators', 'Name Operators'] },
-    'Start': { field: 'start', columns: ['START', 'Start Sewing', 'Start'], date: true },
-    'Finish': { field: 'finish', columns: ['FINISH', 'Finish Sewing', 'Finsih Sewing', 'Finish'], date: true },
+    'Marker': { field: 'marker', columns: ['RCV', 'RCV Marker'], group: 'Marker', date: true },
+    'Cutting Date': { field: 'cuttingDate', columns: ['DATE', 'DATE Cutting', 'Date Cutting', 'Cutting Date'], group: 'Cutting', date: true },
+    'PIC Cutting': { field: 'picCutting', columns: ['PIC Cutting', 'PIC Cutting Date'], group: 'Cutting' },
+    'Send Panel': { field: 'sendPanel', columns: ['SEND PANEL', 'Send Panel', 'Send Panel Artwork', 'SEND Artwork PANEL', 'Send Panel ARTWORK'], group: 'Embellishment', date: true },
+    'Receive Panel': { field: 'receivePanel', columns: ['RCV PANEL', 'RCV Panel', 'Rcv Panel', 'Rcv Oanel Artwork', 'RCV Artwork PANEL'], group: 'Embellishment', date: true },
+    'Secondary Process': { field: 'secondaryProcess', columns: ['Secondary Process'], group: 'Embellishment' },
+    'Line': { field: 'line', columns: ['LINE', 'Line'], group: 'Sewing' },
+    'Name Operators': { field: 'operators', columns: ['NAME OPERATORS', 'Operators', 'Name Operators'], group: 'Sewing' },
+    'Start': { field: 'start', columns: ['START', 'Start Sewing', 'Start'], group: 'Sewing', date: true },
+    'Finish': { field: 'finish', columns: ['FINISH', 'Finish Sewing', 'Finsih Sewing', 'Finish'], group: 'Sewing', date: true },
     'Washing In': { field: 'washingIn', columns: ['WASHING IN', 'Washing In', 'Wash In'], group: 'Washing', date: true },
     'Washing Out': { field: 'washingOut', columns: ['WASHING OUT', 'Washing Out', 'Wash Out'], group: 'Washing', date: true },
     'Quantity Finished': { field: 'quantityFinished', columns: ['QTY FIN', 'QTY FINISH', 'QTY\nFINISH'] },
@@ -99,6 +99,7 @@ window.SampleData = (() => {
   function dispatchChange(reason) {
     cacheEpoch += 1;
     datasetCache = null;
+    parsedSourceCache.clear();
     sourcesCache = null;
     window.dispatchEvent(new CustomEvent('srm:data-changed', { detail: { reason, revision: cacheEpoch } }));
   }
@@ -483,7 +484,11 @@ window.SampleData = (() => {
   }
 
   async function updateSourceRow(id, sheetIndex, rowIndex, changes, newColumns = {}) {
-    AppState.requireEditor();
+    const role = AppState.currentUser?.role;
+    const restrictedGroup = AppState.monitoringGroupForRole(role);
+    const departmentEdit = Boolean(restrictedGroup);
+    if (departmentEdit) AppState.requireDepartment(role);
+    else AppState.requireEditor();
     const source = await getSourceById(id);
     const sheet = source?.workbook?.sheets?.[sheetIndex];
     if (!sheet) throw new Error('The selected source row is no longer available.');
@@ -511,6 +516,23 @@ window.SampleData = (() => {
       }
       normalizedNewColumns[cleanHeader] = value;
     });
+    if (departmentEdit) {
+      const allowedHeaders = MAPPINGS
+        .filter(item => item.group === restrictedGroup)
+        .flatMap(item => item.columns)
+        .map(NORMALIZE);
+      const changedColumns = Object.keys(normalizedChanges);
+      const newFieldHeaders = Object.keys(normalizedNewColumns);
+      const onlyDepartmentColumns = changedColumns.every(column =>
+        allowedHeaders.includes(NORMALIZE(sheet.headers[Number(column)]))
+      ) && newFieldHeaders.every(header => allowedHeaders.includes(NORMALIZE(header)));
+      if ((!changedColumns.length && !newFieldHeaders.length) || !onlyDepartmentColumns) {
+        throw new Error(`${AppState.roleName(role)} accounts can only edit fields in the ${restrictedGroup} group.`);
+      }
+      if (rowIndex <= (Number.isInteger(sheet.headerRow) ? sheet.headerRow : 0)) {
+        throw new Error(`${AppState.roleName(role)} accounts can only edit a data row, not a worksheet header.`);
+      }
+    }
     if (!Object.keys(normalizedChanges).length && !Object.keys(normalizedNewColumns).length) return;
     if (!source.editable) throw new Error('Only the current, unarchived Sample Request Management source can be edited.');
     if (source.kind === 'page') {
@@ -523,7 +545,11 @@ window.SampleData = (() => {
       dispatchChange('page-row-edited');
       return;
     }
-    await AppState.updateRowInPlace(source.fileId, source.versionNo, sheetIndex, rowIndex, normalizedChanges, normalizedNewColumns);
+    if (departmentEdit) {
+      await AppState.updateDepartmentRowInPlace(source.fileId, source.versionNo, sheetIndex, rowIndex, normalizedChanges, normalizedNewColumns);
+    } else {
+      await AppState.updateRowInPlace(source.fileId, source.versionNo, sheetIndex, rowIndex, normalizedChanges, normalizedNewColumns);
+    }
     dispatchChange('row-edited');
   }
 
